@@ -1,3 +1,24 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  importFileExtension = "ts"
+}
+
 datasource db {
   provider = "postgresql"
+}
+
+enum Role {
+  fan
+  admin
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique @db.VarChar(254)
+  passwordHash String
+  name         String   @db.VarChar(100)
+  role         Role     @default(fan)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 }

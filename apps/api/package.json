@@ -4,22 +4,36 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "predev": "npm run prisma:generate",
     "dev": "node --watch src/server.ts",
+    "prebuild": "npm run prisma:generate",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
+    "pretypecheck": "npm run prisma:generate",
     "typecheck": "tsc --noEmit",
+    "pretest": "npm run prisma:generate",
     "test": "vitest run",
-    "prisma:validate": "prisma validate"
+    "prisma:validate": "prisma validate",
+    "prisma:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "predb:seed": "npm run prisma:generate",
+    "db:seed": "node src/seed-admin.ts"
   },
   "dependencies": {
     "@krikbuzz/shared": "0.1.0",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "bcryptjs": "^3.0.3",
     "dotenv": "^17.2.3",
     "express": "^5.2.1",
     "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1",
     "zod": "^4.2.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
     "@types/supertest": "^6.0.3",
     "prisma": "^7.10.1",
     "supertest": "^7.1.4",

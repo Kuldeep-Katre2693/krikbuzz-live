@@ -6,5 +6,5 @@ coverage/
 .env
 .env.*
 !.env.example
-apps/api/generated/
+apps/api/src/generated/
 apps/api/.env

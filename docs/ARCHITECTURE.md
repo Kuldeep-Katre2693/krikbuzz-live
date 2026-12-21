@@ -14,11 +14,11 @@ React and Vite serve the health page now and will host the match centre. The cli
 
 ## API
 
-Express handles HTTP routes and has a central error handler. The health route reports process liveness. Later routes use Zod to validate inputs and enforce authentication, authorization, prediction locking, rate limits, and moderation on the server. JWT and bcrypt are planned for authentication.
+Express handles HTTP routes and has a central error handler. The health route reports process liveness. Auth routes validate strict shared Zod schemas and hash passwords with bcrypt. Bearer middleware verifies the JWT and reads the current user and role from PostgreSQL. Role middleware enforces permissions on the server. Later phases add prediction locking, rate limits, and moderation.
 
 ## PostgreSQL
 
-Neon hosts PostgreSQL. Prisma configures the database provider in Phase 1. Phase 2 adds the first models, migrations, and runtime database client.
+Neon hosts PostgreSQL. The initial migration creates the user table and its role enum, enforces normalized unique email addresses, and defaults new users to fan. Express reuses one Prisma client with the PostgreSQL driver. The runtime uses the pooled connection and migrations use the direct connection.
 
 ## WebSocket architecture
 

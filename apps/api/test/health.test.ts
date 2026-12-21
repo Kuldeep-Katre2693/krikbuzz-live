@@ -1,9 +1,9 @@
 import request from 'supertest';
 import { expect, test } from 'vitest';
-import { app } from '../src/app.ts';
+import { createApp } from '../src/app.ts';
 
 test('GET /api/health returns HTTP 200 and the exact health response', async () => {
-  const response = await request(app).get('/api/health');
+  const response = await request(createApp()).get('/api/health');
 
   expect(response.status).toBe(200);
   expect(response.headers['content-type']).toMatch(/^application\/json\b/);

@@ -23,27 +23,47 @@ Protected HTTP requests use `Authorization: Bearer <token>`. Signup never accept
 
 Connect to `/ws?matchId=<id>&since=<seq>`. Every ball message includes `"type": "ball"` and an increasing integer `seq`. Clients reconnect with the last processed `seq`. The server sends missed balls in sequence order before live delivery resumes. PostgreSQL persists the sequence across server restarts and demo cycles.
 
-## Mandatory requirements M1–M7
+## Mandatory
 
-The supplied brief references M1–M7 and G1–G2 without providing the official wording or numbering. The following is a working mapping of the supplied feature requirements. Confirm it against the original challenge before implementing downstream phases.
+### M1 Auth and roles
 
-| ID (provisional) | Requirement represented in the brief |
-| --- | --- |
-| M1 | Support signup and login, use bearer authentication, and enforce roles on the server. |
-| M2 | Provide the public `demo` match and a cricket simulator with persistent deliveries and an admin-only simulation endpoint. |
-| M3 | Stream deliveries to the live match centre and replay missed balls in sequence on reconnect. |
-| M4 | Accept over predictions in the defined buckets, lock predictions on the server, and expose a leaderboard. |
-| M5 | Provide fan chat with server-side moderation and rate limiting. |
-| M6 | Generate AI commentary asynchronously using verified match data. |
-| M7 | Answer Ask the Match questions using verified match data without inventing statistics. |
+Sign up and log in; roles fan and admin enforced on the server.
 
-## Good-to-have requirements G1–G2
+### M2 Live feed
 
-| ID (provisional) | Requirement represented in the brief |
-| --- | --- |
-| G1 | Progressive web app support. |
-| G2 | Push notifications. |
+Every delivery stored with a sequence number; scoreboard with runs, wickets, overs (legal balls only) and run rate, correct to the ball.
 
-## Phase 1 scope
+### M3 Realtime
 
-Deliver the TypeScript npm monorepo, Express health API, React health indicator, shared contract, PostgreSQL Prisma configuration, tests, and project documentation. Use Neon for hosted PostgreSQL when persistence is introduced. All remaining API endpoints, simulation, scoreboard, sequence allocation, WebSockets, predictions, leaderboard, chat, moderation, Groq, Ask the Match, Redis, PWA support, and push notifications belong to later phases. Phase 1 uses no Docker configuration.
+WebSocket fan-out to every fan of a match within 1 second; a reconnecting client sends its last seq and gets every missed ball, in order, before live ones.
+
+### M4 Predictions
+
+Before each over, fans predict the runs bucket for the next over. Locked when the over starts, one prediction per fan per over, scored after the over (10 for the right bucket, 3 for the next one), live leaderboard.
+
+### M5 Fan chat
+
+Realtime chat per match, a rate limit (5 messages per 10 seconds), and AI moderation that blocks abuse (HTTP 422).
+
+### M6 AI
+
+(a) one line of AI commentary for every ball, generated from the ball data only and never blocking the live feed;
+(b) "Ask the match" answers questions like "who is the top scorer?" from stored data, never inventing a number, and refusing what the data can't answer.
+
+### M7 Product quality
+
+Responsive mobile UI, loading, empty and error states, keyboard and screen-reader basics.
+
+## Good to have
+
+### G1
+
+Scale the WebSocket hub across 2 instances with Redis pub/sub.
+
+### G2
+
+An AI innings summary with 3 highlights when an innings ends.
+
+## Phase 2 scope
+
+Add the PostgreSQL user model and migration, signup and login, Bearer authentication, server-side roles, and a controlled admin provisioning command. The health endpoint and UI carry forward from Phase 1.

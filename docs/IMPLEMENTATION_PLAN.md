@@ -1,6 +1,6 @@
 # Implementation plan
 
-Submission deadline is December 27, 2026. Phase 1 is the scope of this foundation.
+Submission deadline is December 27, 2026.
 
 | Phase | Work | Acceptance criteria |
 | --- | --- | --- |
@@ -14,5 +14,5 @@ Submission deadline is December 27, 2026. Phase 1 is the scope of this foundatio
 | 7. AI commentary and Ask the Match | Add asynchronous Groq commentary and match-grounded Q&A. | Tests verify ball delivery continues when the provider is slow or unavailable. Answers use persisted facts and match the response contract. |
 | 8. Frontend integration | Connect the match centre to REST and WebSockets. | A user can open the demo, see live scores, reconnect, sign in, submit predictions and chat, view standings, and ask a match question. |
 | 9. Deployment and load testing | Deploy the web app and API and exercise the demo under concurrent traffic. | Production health, database connectivity, and secure WebSocket reconnect work. Record load results and correct any observed loss or ordering errors. |
-| 10. Bonus features | Implement PWA and push features if schedule permits. | Verify installation and permission-aware notification behavior on supported devices when delivered. |
+| 10. Bonus features | Scale WebSockets with Redis and generate AI innings summaries. | Verify broadcast across two instances and three grounded highlights at innings end. |
 | 11. Final audit | Check the original challenge, run verification, and prepare submission. | Verify exact API contracts and mandatory requirements, run the automated suite and build, and document deployment and demo instructions. |

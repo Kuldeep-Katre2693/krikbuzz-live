@@ -16,7 +16,9 @@
     "test": "npm run build -w @krikbuzz/shared && npm run test -w @krikbuzz/api",
     "typecheck": "npm run build -w @krikbuzz/shared && npm run typecheck -w @krikbuzz/api && npm run typecheck -w @krikbuzz/web",
     "lint": "eslint .",
-    "prisma:validate": "npm run prisma:validate -w @krikbuzz/api"
+    "prisma:validate": "npm run prisma:validate -w @krikbuzz/api",
+    "db:migrate": "npm run db:migrate -w @krikbuzz/api",
+    "db:seed": "npm run build -w @krikbuzz/shared && npm run db:seed -w @krikbuzz/api"
   },
   "devDependencies": {
     "concurrently": "^9.2.1",
