@@ -4,6 +4,8 @@ import { z } from 'zod';
 
 const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  SIMULATOR_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(1).max(3000).default(2500),
 });
 
 export function loadEnvironment() {

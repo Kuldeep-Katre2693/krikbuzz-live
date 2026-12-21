@@ -1,0 +1,154 @@
+import { demoMatchId, type BallEvent, type MatchSummary } from '@krikbuzz/shared';
+import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
+import { HttpError } from '../lib/http-error.ts';
+import { cricketScore, randomOutcome, scoreDelivery } from './scoring.ts';
+
+const named = { id: true, name: true } as const;
+const ballRelations = {
+  batter: { select: named },
+  bowler: { select: named },
+  dismissedPlayer: { select: named },
+  innings: { select: { cycleId: true, number: true } },
+} satisfies Prisma.BallInclude;
+const latestInnings = { orderBy: { number: 'desc' }, take: 1 } as const;
+const latestCycle = { ...latestInnings, include: { innings: latestInnings } } as const;
+
+function ballEvent(ball: Prisma.BallGetPayload<{ include: typeof ballRelations }>): BallEvent {
+  return {
+    type: 'ball',
+    matchId: ball.matchId,
+    cycleId: ball.innings.cycleId,
+    seq: ball.seq,
+    innings: ball.innings.number,
+    over: ball.over,
+    ballInOver: ball.ballInOver,
+    batter: ball.batter,
+    bowler: ball.bowler,
+    dismissedPlayer: ball.dismissedPlayer,
+    runsOffBat: ball.runsOffBat,
+    extras: ball.extras,
+    extraType: ball.extraType,
+    totalRuns: ball.runsOffBat + ball.extras,
+    isLegal: ball.isLegal,
+    isWicket: ball.isWicket,
+    score: cricketScore(ball.scoreRuns, ball.scoreWickets, ball.scoreLegalBalls),
+  };
+}
+
+export function createMatchService(prisma: PrismaClient, chooseOutcome = randomOutcome) {
+  async function generate(id: string, intervalMs?: number): Promise<BallEvent | null> {
+    if (id !== demoMatchId) throw new HttpError(404, 'Match not found');
+    return prisma.$transaction(async (tx) => {
+      const [clock] = intervalMs === undefined ? [] :
+        await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
+      const schedule = clock && intervalMs !== undefined ? {
+        due: [{ nextAutoAt: null }, { nextAutoAt: { lte: clock.now } }],
+        next: new Date(clock.now.getTime() + intervalMs),
+      } : undefined;
+
+      // The UPDATE takes the match row lock. A waiting writer sees the preceding commit.
+      const [match] = await tx.match.updateManyAndReturn({
+        where: { id, OR: schedule?.due },
+        data: { latestSeq: { increment: 1 }, nextAutoAt: schedule?.next },
+      });
+      if (!match) {
+        if (schedule) return null;
+        throw new HttpError(404, 'Match not found');
+      }
+
+      let cycle = await tx.matchCycle.findFirstOrThrow({
+        where: { matchId: id }, orderBy: { number: 'desc' }, include: { innings: latestInnings },
+      });
+      let innings = cycle.innings[0]!;
+      if (cycle.completedAt) {
+        cycle = await tx.matchCycle.create({
+          data: {
+            matchId: id, number: cycle.number + 1,
+            innings: { create: { number: 1, battingTeamId: match.homeTeamId } },
+          },
+          include: { innings: latestInnings },
+        });
+        innings = cycle.innings[0]!;
+      } else if (innings.completed) {
+        innings = await tx.innings.create({
+          data: { cycleId: cycle.id, number: 2, battingTeamId: match.awayTeamId, target: innings.runs + 1 },
+        });
+      }
+
+      const result = scoreDelivery(innings, chooseOutcome(innings.freeHit));
+      const bowlingTeamId = innings.battingTeamId === match.homeTeamId ? match.awayTeamId : match.homeTeamId;
+      // The last five players bowl four overs each in a fixed rotation.
+      const players = await tx.player.findMany({
+        where: { OR: [
+          { teamId: innings.battingTeamId, battingOrder: innings.striker },
+          { teamId: bowlingTeamId, battingOrder: 7 + (result.delivery.over - 1) % 5 },
+        ] },
+        select: { ...named, teamId: true },
+      });
+      const batter = players.find(player => player.teamId === innings.battingTeamId);
+      const bowler = players.find(player => player.teamId === bowlingTeamId);
+      if (!batter || !bowler) throw new Error('Demo roster is incomplete');
+      const dismissedPlayerId = result.delivery.isWicket ? batter.id : null;
+
+      await tx.innings.update({ where: { id: innings.id }, data: result.innings });
+      if (result.innings.completed && innings.number === 2) {
+        await tx.matchCycle.update({ where: { id: cycle.id }, data: { completedAt: new Date() } });
+      }
+      const ball = await tx.ball.create({
+        data: {
+          ...result.delivery, matchId: id, inningsId: innings.id, seq: match.latestSeq,
+          batterId: batter.id, bowlerId: bowler.id, dismissedPlayerId,
+        },
+      });
+      return ballEvent({
+        ...ball,
+        batter: { id: batter.id, name: batter.name },
+        bowler: { id: bowler.id, name: bowler.name },
+        dismissedPlayer: dismissedPlayerId ? { id: batter.id, name: batter.name } : null,
+        innings,
+      });
+    }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 15_000 });
+  }
+
+  return {
+    async list(): Promise<MatchSummary[]> {
+      // Prisma loads relations in separate queries, so use one snapshot for the summary.
+      const matches = await prisma.$transaction(tx => tx.match.findMany({
+        where: { id: demoMatchId },
+        include: { homeTeam: { select: named }, awayTeam: { select: named }, cycles: latestCycle },
+      }), { isolationLevel: 'RepeatableRead', maxWait: 10_000, timeout: 15_000 });
+
+      return matches.map(match => {
+        const cycle = match.cycles[0]!;
+        const innings = cycle.innings[0]!;
+        return {
+          id: match.id, latestSeq: match.latestSeq,
+          teams: { home: match.homeTeam, away: match.awayTeam },
+          status: cycle.completedAt ? 'completed' : 'live',
+          cycle: { id: cycle.id, number: cycle.number },
+          innings: innings.number, battingTeamId: innings.battingTeamId, target: innings.target,
+          score: cricketScore(innings.runs, innings.wickets, innings.legalBalls),
+        };
+      });
+    },
+
+    async balls(id: string, since: number): Promise<BallEvent[]> {
+      const balls = await prisma.ball.findMany({
+        where: { matchId: id, seq: { gt: since } }, orderBy: { seq: 'asc' }, include: ballRelations,
+      });
+      if (balls.length === 0 && !await prisma.match.findUnique({ where: { id }, select: { id: true } })) {
+        throw new HttpError(404, 'Match not found');
+      }
+      return balls.map(ballEvent);
+    },
+
+    async simulate(id: string): Promise<BallEvent> {
+      const ball = await generate(id);
+      if (!ball) throw new Error('Manual simulation did not allocate a delivery');
+      return ball;
+    },
+    simulateAutomatically: (intervalMs: number) => generate(demoMatchId, intervalMs),
+  };
+}
+
+export type MatchService = ReturnType<typeof createMatchService>;

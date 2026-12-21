@@ -1,5 +1,6 @@
 import { z } from 'zod';
 export * from './auth.js';
+export * from './matches.js';
 
 export const healthPath = '/api/health';
 

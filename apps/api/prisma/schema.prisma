@@ -22,3 +22,102 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 }
+
+enum ExtraType {
+  wide
+  no_ball
+}
+
+model Team {
+  id          String    @id
+  name        String
+  players     Player[]
+  homeMatches Match[]   @relation("HomeTeam")
+  awayMatches Match[]   @relation("AwayTeam")
+  innings     Innings[]
+}
+
+model Player {
+  id           String @id
+  name         String
+  teamId       String
+  battingOrder Int
+  team         Team   @relation(fields: [teamId], references: [id])
+  batted       Ball[] @relation("Batter")
+  bowled       Ball[] @relation("Bowler")
+  dismissed    Ball[] @relation("Dismissed")
+
+  @@unique([teamId, battingOrder])
+}
+
+model Match {
+  id         String       @id
+  homeTeamId String
+  awayTeamId String
+  latestSeq  Int          @default(0)
+  nextAutoAt DateTime?
+  homeTeam   Team         @relation("HomeTeam", fields: [homeTeamId], references: [id])
+  awayTeam   Team         @relation("AwayTeam", fields: [awayTeamId], references: [id])
+  cycles     MatchCycle[]
+  balls      Ball[]
+}
+
+model MatchCycle {
+  id          String    @id @default(cuid())
+  matchId     String
+  number      Int
+  completedAt DateTime?
+  match       Match     @relation(fields: [matchId], references: [id])
+  innings     Innings[]
+
+  @@unique([matchId, number])
+}
+
+model Innings {
+  id            String     @id @default(cuid())
+  cycleId       String
+  number        Int
+  battingTeamId String
+  target        Int?
+  runs          Int        @default(0)
+  wickets       Int        @default(0)
+  legalBalls    Int        @default(0)
+  striker       Int        @default(1)
+  nonStriker    Int        @default(2)
+  freeHit       Boolean    @default(false)
+  completed     Boolean    @default(false)
+  cycle         MatchCycle @relation(fields: [cycleId], references: [id])
+  battingTeam   Team       @relation(fields: [battingTeamId], references: [id])
+  balls         Ball[]
+
+  @@unique([cycleId, number])
+}
+
+model Ball {
+  id                String     @id @default(cuid())
+  matchId           String
+  inningsId         String
+  seq               Int
+  over              Int
+  ballInOver        Int
+  batterId          String
+  bowlerId          String
+  dismissedPlayerId String?
+  runsOffBat        Int
+  extras            Int
+  extraType         ExtraType?
+  isLegal           Boolean
+  isWicket          Boolean
+  scoreRuns         Int
+  scoreWickets      Int
+  scoreLegalBalls   Int
+  createdAt         DateTime   @default(now())
+  match             Match      @relation(fields: [matchId], references: [id])
+  innings           Innings    @relation(fields: [inningsId], references: [id])
+  batter            Player     @relation("Batter", fields: [batterId], references: [id])
+  bowler            Player     @relation("Bowler", fields: [bowlerId], references: [id])
+  dismissedPlayer   Player?    @relation("Dismissed", fields: [dismissedPlayerId], references: [id])
+
+  @@unique([matchId, seq])
+  @@index([inningsId, seq])
+}
