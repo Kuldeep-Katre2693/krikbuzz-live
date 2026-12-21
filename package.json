@@ -1,0 +1,32 @@
+{
+  "name": "krikbuzz-live",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": "^22.18.0 || ^24.0.0",
+    "npm": ">=10"
+  },
+  "scripts": {
+    "dev": "npm run build -w @krikbuzz/shared && concurrently --kill-others --names shared,api,web \"npm run dev -w @krikbuzz/shared\" \"npm run dev -w @krikbuzz/api\" \"npm run dev -w @krikbuzz/web\"",
+    "build": "npm run build -w @krikbuzz/shared && npm run build -w @krikbuzz/api && npm run build -w @krikbuzz/web",
+    "test": "npm run build -w @krikbuzz/shared && npm run test -w @krikbuzz/api",
+    "typecheck": "npm run build -w @krikbuzz/shared && npm run typecheck -w @krikbuzz/api && npm run typecheck -w @krikbuzz/web",
+    "lint": "eslint .",
+    "prisma:validate": "npm run prisma:validate -w @krikbuzz/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "eslint": "^10.14.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.50.0",
+    "@types/node": "^22.15.0",
+    "vite": "^8.3.6"
+  },
+  "overrides": {
+    "effect": "^3.22.6"
+  }
+}

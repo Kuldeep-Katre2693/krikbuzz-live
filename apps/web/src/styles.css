@@ -1,0 +1,33 @@
+body {
+  margin: 0;
+  background: #f6f8f6;
+  color: #17251c;
+  font-family: system-ui, sans-serif;
+}
+
+main {
+  max-width: 42rem;
+  margin-inline: auto;
+  padding: 5rem 1.5rem;
+}
+
+h1 {
+  margin-block: 0 1rem;
+}
+
+[role='status'] {
+  width: fit-content;
+  margin: 0;
+  padding: 0.4rem 0.75rem;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  color: #49554d;
+}
+
+[data-health='online'] {
+  color: #17633c;
+}
+
+[data-health='unavailable'] {
+  color: #9b2727;
+}
