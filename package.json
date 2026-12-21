@@ -14,6 +14,7 @@
     "dev": "npm run build -w @krikbuzz/shared && concurrently --kill-others --names shared,api,web \"npm run dev -w @krikbuzz/shared\" \"npm run dev -w @krikbuzz/api\" \"npm run dev -w @krikbuzz/web\"",
     "build": "npm run build -w @krikbuzz/shared && npm run build -w @krikbuzz/api && npm run build -w @krikbuzz/web",
     "test": "npm run build -w @krikbuzz/shared && npm run test -w @krikbuzz/api",
+    "test:load:ws": "npm run build -w @krikbuzz/shared && npm run prisma:generate -w @krikbuzz/api && node apps/api/test/load/websocket-load.ts",
     "typecheck": "npm run build -w @krikbuzz/shared && npm run typecheck -w @krikbuzz/api && npm run typecheck -w @krikbuzz/web",
     "lint": "eslint .",
     "prisma:validate": "npm run prisma:validate -w @krikbuzz/api",

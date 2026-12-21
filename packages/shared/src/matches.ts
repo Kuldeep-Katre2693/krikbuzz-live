@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 export const demoMatchId = 'demo';
 
 export interface CricketScore {
@@ -15,25 +17,37 @@ interface NamedEntity {
 
 export type ExtraType = 'wide' | 'no_ball';
 
-export interface BallEvent {
-  type: 'ball';
-  matchId: string;
-  cycleId: string;
-  seq: number;
-  innings: number;
-  over: number;
-  ballInOver: number;
-  batter: NamedEntity;
-  bowler: NamedEntity;
-  dismissedPlayer: NamedEntity | null;
-  runsOffBat: number;
-  extras: number;
-  extraType: ExtraType | null;
-  totalRuns: number;
-  isLegal: boolean;
-  isWicket: boolean;
-  score: CricketScore;
-}
+const namedEntity = z.object({ id: z.string(), name: z.string() });
+const count = z.int().nonnegative();
+
+export const ballEventSchema = z.object({
+  type: z.literal('ball'),
+  matchId: z.string(),
+  cycleId: z.string(),
+  seq: z.int().positive(),
+  createdAt: z.iso.datetime(),
+  innings: z.int().min(1),
+  over: z.int().min(1),
+  ballInOver: z.int().min(1).max(6),
+  batter: namedEntity,
+  bowler: namedEntity,
+  dismissedPlayer: namedEntity.nullable(),
+  runsOffBat: count,
+  extras: count,
+  extraType: z.enum(['wide', 'no_ball']).nullable(),
+  totalRuns: count,
+  isLegal: z.boolean(),
+  isWicket: z.boolean(),
+  score: z.object({
+    runs: count,
+    wickets: count,
+    legalBalls: count,
+    overs: z.string(),
+    runRate: z.number().nonnegative(),
+  }),
+});
+
+export type BallEvent = z.infer<typeof ballEventSchema>;
 
 export interface MatchSummary {
   id: string;

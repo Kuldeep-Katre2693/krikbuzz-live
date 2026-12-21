@@ -54,7 +54,33 @@ Malformed replay cursors return 400. Unknown matches return 404. Manual simulati
 
 The scheduled simulator starts after API initialization when `SIMULATOR_ENABLED=true`, which is the default. `SIMULATOR_INTERVAL_MS` defaults to 2500 and accepts integers from 1 through 3000. Set `SIMULATOR_ENABLED=false` to run in manual mode. PostgreSQL commits the delivery, score, and next sequence together. The persisted schedule coordinates automatic simulation across API processes.
 
-Wides and no-balls add runs and preserve the legal-ball count. That count determines over display and run rate. Each cycle has a first innings and a chase, with a 20-over and 10-wicket limit per innings. The chase can finish early by reaching the first innings score plus one. The following delivery starts a new cycle. The public match stays `demo` and sequences increase across cycles and API restarts. WebSocket fan-out and reconnect replay are Phase 4. See [architecture](docs/ARCHITECTURE.md).
+Wides and no-balls add runs and preserve the legal-ball count. That count determines over display and run rate. Each cycle has a first innings and a chase, with a 20-over and 10-wicket limit per innings. The chase can finish early by reaching the first innings score plus one. The following delivery starts a new cycle. The public match stays `demo` and sequences increase across cycles and API restarts. See [architecture](docs/ARCHITECTURE.md).
+
+## Live WebSocket feed
+
+Connect to `ws://localhost:3000/ws?matchId=demo&since=0`. The endpoint is public and sends each ball as an individual JSON message with top-level `type: "ball"` and `seq`. The representation matches REST history. Omitted `since` defaults to 0. An invalid subscription is rejected with HTTP 400, an unknown path or match with 404, and a cursor beyond the latest committed sequence with 409.
+
+Reconnect with the last ball the client processed. The hub catches up from PostgreSQL before sending live balls. It pings clients every 30 seconds and terminates a client whose pending output would exceed 1 MiB. The browser hook reconnects with jittered backoff and requests replay if it detects a gap. Vite proxies `/ws` to the same API that serves `/api`.
+
+With the API running, try the endpoint using Node's native WebSocket client. Replace `since=0` with a sequence previously received to verify reconnect replay.
+
+```powershell
+node -e 'const s=new WebSocket(''ws://localhost:3000/ws?matchId=demo&since=0'');s.onmessage=e=>console.log(e.data)'
+```
+
+### Load verification
+
+The default run connects 50 clients to an automatically running API, observes 20 live balls, and reconnects 10 clients. The script exits nonzero for missing, duplicate, or out-of-order deliveries, incomplete replay, or latency above the threshold. No admin credentials are required.
+
+```powershell
+npm.cmd run test:load:ws -- --url ws://127.0.0.1:3000/ws --match demo --clients 50 --balls 20 --reconnect 10 --connect-timeout 8000 --latency-threshold 1000
+```
+
+For monotonic post-commit timing, set `WS_LOAD_DATABASE_URL` to a migrated, disposable PostgreSQL database and run `npm.cmd run test:load:ws -- --embedded`. This starts the API routes, simulator, and WebSocket hub in the benchmark process on an ephemeral loopback port. It measures from the post-commit publication callback to client receipt. External mode uses the persisted transaction-start `createdAt` as a conservative upper bound on commit-to-receipt latency when the database and client wall clocks agree. Fan-out arrival spread and reconnect-to-replay completion have separate metrics.
+
+The local PostgreSQL run delivered all 1,000 expected messages across 50 clients and 20 consecutive balls. It recorded zero missing, duplicate, or out-of-order messages. All 10 reconnecting clients recovered their 30 missed deliveries. Among 970 live deliveries, post-commit latency was 5.03 ms median, 35.54 ms p95, and 49.47 ms maximum.
+
+The run backed by an isolated Neon schema also delivered all 1,000 messages, including all 30 replayed deliveries. Its live post-commit latency was 4.76 ms median, 11.55 ms p95, and 17.51 ms maximum. The API and clients ran on loopback in both benchmarks. Neon was remote, and the post-commit measurement excludes the time spent committing to PostgreSQL.
 
 ## Development
 
@@ -88,4 +114,4 @@ The build produces compiled JavaScript for the API and shared package and static
 
 ## Status and roadmap
 
-Phase 3 adds persistent cricket scoring, the always-live demo simulator, and the match REST endpoints. Phase 4 adds WebSocket fan-out and reconnect replay. Later phases cover predictions and leaderboard, fan chat, AI, frontend integration, deployment, bonus features, and the final audit.
+Phase 4 adds WebSocket fan-out and reconnect replay to the persistent simulator and match REST endpoints. Later phases cover predictions and leaderboard, fan chat, AI, frontend integration, deployment, bonus features, and the final audit.

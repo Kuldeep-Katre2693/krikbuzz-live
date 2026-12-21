@@ -1,6 +1,8 @@
+import { createServer } from 'node:http';
 import { createApp } from './app.ts';
 import { readDatabaseUrl, readEnv, readJwtSecret } from './config/env.ts';
 import { createPrismaClient } from './lib/prisma.ts';
+import { attachBallHub } from './realtime/hub.ts';
 import { createAuthService } from './services/auth.ts';
 import { bootstrapDemo } from './services/demo.ts';
 import { createMatchService } from './services/matches.ts';
@@ -17,22 +19,22 @@ try {
   console.error('Unable to initialize the demo match', error instanceof Error ? error.name : 'Unknown error');
   process.exit(1);
 }
-const matches = createMatchService(prisma);
+const matches = createMatchService(prisma, undefined, ball => hub.publish(ball));
 const app = createApp(createAuthService(prismaUsers(prisma), secret), matches);
+const server = createServer(app);
+const hub = attachBallHub(server, matches);
 const simulator = SIMULATOR_ENABLED ? startSimulator(matches, SIMULATOR_INTERVAL_MS) : undefined;
 await simulator?.ready;
 
-const server = app.listen(PORT, () => {
+server.listen(PORT, () => {
   console.info(`Krikbuzz Live API listening on port ${PORT}`);
 });
 
 function shutdown() {
-  const stopping = simulator?.stop();
-  server.close(() => {
-    Promise.resolve(stopping).then(() => prisma.$disconnect()).catch(() => {
-      console.error('Unable to close the database connection.');
-      process.exitCode = 1;
-    });
+  const stopped = new Promise<void>(resolve => { server.close(() => resolve()); });
+  void Promise.all([simulator?.stop(), hub.close(), stopped]).then(() => prisma.$disconnect()).catch(() => {
+    console.error('Unable to close the database connection.');
+    process.exitCode = 1;
   });
 }
 

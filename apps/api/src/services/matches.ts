@@ -19,6 +19,7 @@ function ballEvent(ball: Prisma.BallGetPayload<{ include: typeof ballRelations }
     matchId: ball.matchId,
     cycleId: ball.innings.cycleId,
     seq: ball.seq,
+    createdAt: ball.createdAt.toISOString(),
     innings: ball.innings.number,
     over: ball.over,
     ballInOver: ball.ballInOver,
@@ -35,10 +36,14 @@ function ballEvent(ball: Prisma.BallGetPayload<{ include: typeof ballRelations }
   };
 }
 
-export function createMatchService(prisma: PrismaClient, chooseOutcome = randomOutcome) {
+export function createMatchService(
+  prisma: PrismaClient,
+  chooseOutcome = randomOutcome,
+  onCommitted?: (ball: BallEvent) => void,
+) {
   async function generate(id: string, intervalMs?: number): Promise<BallEvent | null> {
     if (id !== demoMatchId) throw new HttpError(404, 'Match not found');
-    return prisma.$transaction(async (tx) => {
+    const committed = await prisma.$transaction(async (tx) => {
       const [clock] = intervalMs === undefined ? [] :
         await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
       const schedule = clock && intervalMs !== undefined ? {
@@ -108,9 +113,31 @@ export function createMatchService(prisma: PrismaClient, chooseOutcome = randomO
         innings,
       });
     }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 15_000 });
+    if (committed && onCommitted) {
+      try {
+        onCommitted(committed);
+      } catch {
+        console.error('Unable to publish committed delivery');
+      }
+    }
+    return committed;
+  }
+
+  async function readBalls(id: string, since: number, through?: number, take?: number) {
+    const balls = await prisma.ball.findMany({
+      where: { matchId: id, seq: { gt: since, lte: through } },
+      orderBy: { seq: 'asc' }, take, include: ballRelations,
+    });
+    return balls.map(ballEvent);
   }
 
   return {
+    async latestSeq(id: string) {
+      const match = await prisma.match.findUnique({ where: { id }, select: { latestSeq: true } });
+      return match?.latestSeq ?? null;
+    },
+    ballBatch: (id: string, since: number, through: number, take: number) => readBalls(id, since, through, take),
+
     async list(): Promise<MatchSummary[]> {
       // Prisma loads relations in separate queries, so use one snapshot for the summary.
       const matches = await prisma.$transaction(tx => tx.match.findMany({
@@ -133,13 +160,11 @@ export function createMatchService(prisma: PrismaClient, chooseOutcome = randomO
     },
 
     async balls(id: string, since: number): Promise<BallEvent[]> {
-      const balls = await prisma.ball.findMany({
-        where: { matchId: id, seq: { gt: since } }, orderBy: { seq: 'asc' }, include: ballRelations,
-      });
+      const balls = await readBalls(id, since);
       if (balls.length === 0 && !await prisma.match.findUnique({ where: { id }, select: { id: true } })) {
         throw new HttpError(404, 'Match not found');
       }
-      return balls.map(ballEvent);
+      return balls;
     },
 
     async simulate(id: string): Promise<BallEvent> {

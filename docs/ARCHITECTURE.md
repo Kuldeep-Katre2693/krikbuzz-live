@@ -10,7 +10,7 @@ Ball simulator → PostgreSQL transaction → committed ball → WebSocket fanou
 
 ## Frontend
 
-React and Vite serve the health page now and will host the match centre. The client uses relative API URLs. Vite proxies `/api` to Express during development. Shared TypeScript types, Zod schemas, and constants live in `packages/shared`.
+React and Vite serve the health and connection-status page. The client uses relative API URLs and a same-origin `ws` or `wss` connection. Vite proxies `/api` and WebSocket upgrades on `/ws` during development. The hook holds the last applied ball and cursor together, skips duplicates, reconnects on gaps, and uses capped exponential backoff with jitter. The cursor starts at zero on a fresh mount. Shared TypeScript types, Zod schemas, and constants live in `packages/shared`.
 
 ## API
 
@@ -22,7 +22,15 @@ Neon hosts PostgreSQL. The initial migration creates the user table and its role
 
 ## WebSocket architecture
 
-The future hub uses native WebSockets through `ws`. Subscribe to a match, replay persisted balls after the client's last `seq`, and buffer live events during catch-up. Release buffered balls in sequence order after replay, removing duplicate sequences at the handoff.
+The Express HTTP server handles native WebSocket upgrades at `/ws?matchId=demo&since=0`. The shared `BallEvent` schema defines individual wire messages and the REST replay representation. Public viewers can subscribe without a token. The hub rejects invalid paths and subscriptions before upgrade and closes sockets that send inbound data. The inbound payload limit is 1 KiB.
+
+Both simulation paths use one transaction and one post-commit callback. The database lock allocates sequence numbers in commit order. Asynchronous notification callbacks can reach the hub in a different order. Each subscribed match keeps a dispatch cursor and its newest notification. A contiguous publication fans out immediately with one serialization and no database read. For a gap, the hub reads committed rows from PostgreSQL in ascending batches and then resumes dispatch. A duplicate notification at or below the dispatched or pending sequence adds no work.
+
+A viewer registers in replay mode before reading the committed high-water sequence. While it catches up, fan-out raises its target watermark, so the hub needs only a cursor and a target per viewer. Replay reads at most 128 balls per batch and queues each ball individually. After every batch it checks the latest target again. The last cursor check and switch to live happen synchronously. This keeps a concurrent publication from slipping between the final replay check and live mode. A live delivery already covered by replay is skipped. A live connection that encounters a gap returns to replay mode. A database read failure closes the affected connection so the client can retry from its last processed sequence.
+
+The hub sends ping frames every 30 seconds and terminates clients that miss the next heartbeat. A send that would push pending output above 1 MiB terminates that socket. Closed sockets are removed and shutdown clears the timer and closes viewers with code 1001. The browser reconnects with its last applied sequence to retrieve any deliveries still in transit at disconnect.
+
+To demonstrate the handoff, start one client and record its last sequence. Disconnect it for several deliveries, then reconnect with that cursor. The first received ball has sequence `cursor + 1`. The subsequent balls match the REST history through the catch-up point and then continue live on the same connection. The deterministic integration test pauses a replay page while committing a new ball and checks that the new ball arrives once, in order.
 
 ## Simulator
 
@@ -38,7 +46,7 @@ The first innings ends at 120 legal balls or 10 wickets. The next delivery opens
 
 The API starts the timer explicitly after bootstrap, attempts the first automatic tick before accepting requests, and waits for an active tick before disconnecting PostgreSQL. Automatic simulation defaults to 2500 ms and uses the database clock and a conditional update of `nextAutoAt` to claim the next slot. If a competing instance already claimed the slot, the timer retries after a short delay. Manual simulation takes the same write lock and leaves the automatic schedule intact. After a restart the next tick reads PostgreSQL and continues the persisted score and sequence.
 
-Public REST endpoints are `GET /api/matches` for `{matches:[...]}` and `GET /api/matches/:id/balls?since=<seq>` for `{balls:[...]}` ordered strictly after the cursor. Admin Bearer authentication protects `POST /api/matches/:id/simulate`, which returns HTTP 201 and `{ball:{...}}` after commit. WebSocket fan-out and reconnect replay are scheduled for Phase 4.
+Public REST endpoints are `GET /api/matches` for `{matches:[...]}` and `GET /api/matches/:id/balls?since=<seq>` for `{balls:[...]}` ordered strictly after the cursor. Admin Bearer authentication protects `POST /api/matches/:id/simulate`, which returns HTTP 201 and `{ball:{...}}` after commit.
 
 ### PostgreSQL driver warning
 
@@ -63,11 +71,11 @@ After persistence, hand off commentary generation asynchronously so provider lat
 
 ## Future Redis scaling
 
-A single API instance can initially fan out locally. Redis may be added for multi-instance WebSocket pub/sub. Replay will still read PostgreSQL. Phase 1 requires no Redis.
+Live publication is scoped to one API process. A deployment with several processes needs a shared publication channel for fans to hear commits made on another instance. Redis pub/sub can carry post-commit notifications later. PostgreSQL will still provide ordering recovery and replay. Future event types can use separate dispatch APIs and leave the ball cursor unchanged.
 
 ## Deployment
 
-Serve the built web assets and route `/api` and the future `/ws` through the same public origin. Choose an API host that supports a long-running Node process and WebSocket upgrades. Supply server-only environment variables through the host's configuration and use HTTPS and WSS in production.
+Serve the built web assets and route `/api` and `/ws` through the same public origin. Choose an API host that supports a long-running Node process and WebSocket upgrades. Supply server-only environment variables through the host's configuration and use HTTPS and WSS in production.
 
 ## Source-of-truth rules
 

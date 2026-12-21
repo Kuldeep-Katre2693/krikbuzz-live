@@ -1,5 +1,6 @@
-import { healthPath, healthResponseSchema } from '@krikbuzz/shared';
+import { demoMatchId, healthPath, healthResponseSchema } from '@krikbuzz/shared';
 import { useEffect, useState } from 'react';
+import { useBallFeed } from './useBallFeed';
 
 const healthLabels = {
   loading: 'Checking API status…',
@@ -9,6 +10,7 @@ const healthLabels = {
 
 export function App() {
   const [health, setHealth] = useState<keyof typeof healthLabels>('loading');
+  const { state, lastBall } = useBallFeed(demoMatchId);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -40,6 +42,8 @@ export function App() {
     <main>
       <h1>Krikbuzz Live</h1>
       <p role="status" data-health={health}>{healthLabels[health]}</p>
+      <p role="status">Live feed {state}</p>
+      {lastBall && <p>Latest delivery {lastBall.seq}</p>}
     </main>
   );
 }
