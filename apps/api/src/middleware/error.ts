@@ -8,6 +8,7 @@ export const handleError: ErrorRequestHandler = (error, _request, response, next
   }
 
   if (error instanceof HttpError) {
+    if (error.retryAfterSeconds !== undefined) response.set('Retry-After', String(error.retryAfterSeconds));
     response.status(error.status).json({ error: error.message });
     return;
   }

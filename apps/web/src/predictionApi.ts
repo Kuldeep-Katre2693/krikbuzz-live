@@ -2,24 +2,7 @@ import {
   authResponseSchema, leaderboardSchema, ownPredictionsSchema, predictionResponseSchema, predictionWindowSchema,
   type Login, type SubmitPrediction,
 } from '@krikbuzz/shared';
-
-export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
-    super(message);
-  }
-}
-
-async function api(path: string, options: RequestInit = {}): Promise<unknown> {
-  const response = await fetch(path, { ...options, cache: 'no-store' });
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new ApiError(response.status, typeof body?.error === 'string' ? body.error : 'Request failed');
-  }
-  return response.json();
-}
-
-const matchPath = (id: string) => `/api/matches/${encodeURIComponent(id)}`;
-const authorization = (token: string) => ({ Authorization: `Bearer ${token}` });
+import { api, authorization, matchPath } from './api';
 
 export async function readLeaderboard(id: string, signal?: AbortSignal) {
   return leaderboardSchema.parse(await api(`${matchPath(id)}/leaderboard`, { signal }));

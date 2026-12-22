@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { commentaryEventSchema } from './match-ai.js';
 
 export const demoMatchId = 'demo';
 export const oversPerInnings = 20;
@@ -39,6 +40,7 @@ export const ballEventSchema = z.object({
   totalRuns: count,
   isLegal: z.boolean(),
   isWicket: z.boolean(),
+  commentary: commentaryEventSchema.optional(),
   score: z.object({
     runs: count,
     wickets: count,

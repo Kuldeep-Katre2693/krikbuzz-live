@@ -243,7 +243,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL matches integration', () => {
         cwd: apiDirectory,
         env: {
           ...process.env, DATABASE_URL: fixtureUrl, JWT_SECRET: secret, PORT: String(port),
-          SIMULATOR_ENABLED: 'true', SIMULATOR_INTERVAL_MS: String(defaultSimulatorIntervalMs),
+          SIMULATOR_ENABLED: 'true', SIMULATOR_INTERVAL_MS: String(defaultSimulatorIntervalMs), AI_WORKER_ENABLED: 'false',
         },
         stdio: ['ignore', 'pipe', 'inherit'],
       });

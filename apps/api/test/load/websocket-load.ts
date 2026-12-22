@@ -4,20 +4,28 @@ import { createServer } from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import {
-  ballEventSchema, leaderboardSchema, predictionBuckets, predictionEventSchema, predictionWindowSchema,
-  type Leaderboard, type MatchSummary,
+  askAnswerSchema, ballEventSchema, chatEventSchema, chatHistorySchema, chatResponseSchema, matchAiEventSchema,
+  leaderboardSchema, predictionBuckets, predictionEventSchema, predictionWindowSchema,
+  type BallEvent, type Leaderboard, type MatchSummary,
 } from '@krikbuzz/shared';
 import { WebSocket } from 'ws';
+import { createAiBudget } from '../../src/ai/budget.ts';
+import { createMatchAi } from '../../src/ai/grounding.ts';
+import { createAiWorker, startAiWorker } from '../../src/ai/jobs.ts';
+import { createModerator } from '../../src/ai/moderation.ts';
 import { createApp } from '../../src/app.ts';
 import { defaultSimulatorIntervalMs } from '../../src/config/env.ts';
 import { createPrismaClient } from '../../src/lib/prisma.ts';
 import { attachBallHub } from '../../src/realtime/hub.ts';
+import { createMatchAiRouter } from '../../src/routes/match-ai.ts';
 import { createAuthService } from '../../src/services/auth.ts';
+import { createChatService } from '../../src/services/chat.ts';
 import { bootstrapDemo } from '../../src/services/demo.ts';
-import { createMatchService } from '../../src/services/matches.ts';
+import { createMatchService, type MatchCommitUpdates } from '../../src/services/matches.ts';
 import { hashPassword } from '../../src/services/passwords.ts';
 import { startSimulator } from '../../src/services/simulator.ts';
 import { prismaUsers } from '../../src/services/users.ts';
+import { fixtureAiProvider } from '../fixtures/match-ai.ts';
 
 const { values } = parseArgs({
   options: {
@@ -29,11 +37,13 @@ const { values } = parseArgs({
     'connect-timeout': { type: 'string', default: '8000' },
     'latency-threshold': { type: 'string', default: '1000' },
     'prediction-fans': { type: 'string', default: '0' },
+    'chat-fans': { type: 'string', default: '0' },
+    'ai-workload': { type: 'boolean' },
     embedded: { type: 'boolean' },
   },
 });
 
-function integer(name: 'clients' | 'balls' | 'reconnect' | 'connect-timeout' | 'latency-threshold' | 'prediction-fans', min: number) {
+function integer(name: 'clients' | 'balls' | 'reconnect' | 'connect-timeout' | 'latency-threshold' | 'prediction-fans' | 'chat-fans', min: number) {
   const value = Number(values[name]);
   if (!Number.isSafeInteger(value) || value < min) throw new Error(`Invalid --${name}`);
   return value;
@@ -45,10 +55,17 @@ const reconnectCount = integer('reconnect', 0);
 const connectTimeout = integer('connect-timeout', 1);
 const threshold = integer('latency-threshold', 1);
 const predictionFanCount = integer('prediction-fans', 0);
+const chatFanCount = integer('chat-fans', 0);
+const moderationDelayMs = 2500;
+const askFanCount = values['ai-workload'] ? 3 : 0;
 if (reconnectCount >= clientCount) throw new Error('Keep at least one client connected for the whole test');
 if (predictionFanCount > 0 && (!values.embedded || liveBallCount < 12 || values.match !== 'demo')) {
   throw new Error('--prediction-fans requires --embedded, demo and at least 12 balls');
 }
+if (chatFanCount > 0 && (!values.embedded || values.match !== 'demo' || chatFanCount > 20)) {
+  throw new Error('--chat-fans requires --embedded and demo, and allows at most 20 fans');
+}
+if (askFanCount && (!values.embedded || values.match !== 'demo')) throw new Error('--ai-workload requires embedded demo');
 
 interface Receipt {
   at: number;
@@ -68,6 +85,9 @@ interface Fan {
   disorder: number[];
   failure?: string;
   leaderboard?: Leaderboard;
+  chatIds: Set<string>;
+  chatDuplicates: number;
+  commentarySeqs: Set<number>;
 }
 
 function summary(samples: number[]) {
@@ -77,33 +97,50 @@ function summary(samples: number[]) {
   return { min: quantile(0), median: quantile(0.5), p95: quantile(0.95), p99: quantile(0.99), max: quantile(1) };
 }
 
-interface PredictionFan {
+interface WorkloadFan {
   userId: string;
   name: string;
   token: string;
 }
 
-async function startEmbedded(published: Map<number, number>, settlementTimes: Map<number, number>) {
+interface ModerationTiming {
+  started: number;
+  ended: number;
+}
+
+interface DeliveryTiming {
+  transactionMs?: number;
+  transactionStartMs?: number;
+  allocationMs?: number;
+}
+const transactionTiming = new Map<number, DeliveryTiming>();
+const commentaryTiming = new Map<number, number>();
+const schedulerDelay: number[] = [];
+
+async function startEmbedded(
+  published: Map<number, number>, settlementTimes: Map<number, number>, moderation: ModerationTiming[],
+) {
   const url = process.env.WS_LOAD_DATABASE_URL;
   if (!url) throw new Error('Set WS_LOAD_DATABASE_URL to a migrated disposable PostgreSQL database');
   const prisma = createPrismaClient(url);
   const auth = createAuthService(prismaUsers(prisma), randomBytes(32).toString('base64'));
-  let predictionFans: PredictionFan[] = [];
+  let workloadFans: WorkloadFan[] = [];
+  const workloadFanCount = Math.max(predictionFanCount, chatFanCount + askFanCount);
   try {
     await bootstrapDemo(prisma);
-    if (predictionFanCount > 0) {
+    if (workloadFanCount > 0) {
       const match = await prisma.match.findUniqueOrThrow({ where: { id: 'demo' } });
       if (match.latestSeq !== 0 || await prisma.prediction.count() > 0) {
-        throw new Error('Use a fresh migrated disposable schema for --prediction-fans');
+        throw new Error('Use a fresh migrated disposable schema for the fan workloads');
       }
       const password = 'benchmark-fan-password';
       const passwordHash = await hashPassword(password);
-      const users = Array.from({ length: predictionFanCount }, (_, index) => ({
+      const users = Array.from({ length: workloadFanCount }, (_, index) => ({
         id: `load-fan-${String(index).padStart(4, '0')}`, email: `load-fan-${index}@example.test`,
         name: `Load Fan ${index + 1}`, passwordHash,
       }));
       await prisma.user.createMany({ data: users });
-      predictionFans = await Promise.all(users.map(async ({ id, name, email }) => {
+      workloadFans = await Promise.all(users.map(async ({ id, name, email }) => {
         const { token } = await auth.login({ email, password });
         return { userId: id, name, token };
       }));
@@ -112,15 +149,46 @@ async function startEmbedded(published: Map<number, number>, settlementTimes: Ma
     await prisma.$disconnect();
     throw error;
   }
-  const matches = createMatchService(prisma, predictionFanCount > 0 ? () => ({ kind: 'legal', runs: 1 }) : undefined, (ball, updates) => {
+  function publishBall(ball: BallEvent, updates: MatchCommitUpdates) {
     published.set(ball.seq, performance.now());
+    transactionTiming.set(ball.seq, {
+      transactionMs: updates.transactionMs, transactionStartMs: updates.transactionStartMs, allocationMs: updates.allocationMs,
+    });
     if (updates.settlementMs !== undefined) settlementTimes.set(ball.seq, updates.settlementMs);
     hub.publish(ball);
     hub.publishPredictions(ball.matchId, updates);
+  }
+  const matches = createMatchService(prisma, undefined, publishBall);
+  const simulatorDb = createPrismaClient(url, 1);
+  const automaticMatches = createMatchService(simulatorDb,
+    predictionFanCount > 0 ? () => ({ kind: 'legal', runs: 1 }) : undefined, publishBall);
+  const budget = createAiBudget({ minute: 300, day: 1000, concurrency: 32 });
+  const provider = budget.wrap({
+    async completeJson(request) {
+      if (request.schemaName === 'chat_moderation') {
+        const started = performance.now();
+        await wait(moderationDelayMs);
+        moderation.push({ started, ended: performance.now() });
+      } else {
+        await wait(request.priority === 'background' ? 1200 : 750);
+      }
+      return fixtureAiProvider.completeJson(request);
+    },
   });
-  const server = createServer(createApp(auth, matches));
+  const moderate = createModerator(provider, 'load-test');
+  const ai = createMatchAi(provider, 'load-test');
+  const chat = createChatService(prisma, moderate, event => hub.publishChat(event));
+  const server = createServer(createApp(auth, matches, chat, createMatchAiRouter(prisma, ai, auth)));
   const hub = attachBallHub(server, matches, { readLeaderboard: matches.predictions.leaderboard });
-  const simulator = startSimulator(matches, defaultSimulatorIntervalMs);
+  const aiWorker = createAiWorker(prisma, ai, {
+    availableIn: () => budget.availableIn('background'),
+    publish(event) {
+      hub.publishAi(event);
+      if (event.type === 'commentary') commentaryTiming.set(event.ballSeq, performance.now());
+    },
+  });
+  const working = values['ai-workload'] ? startAiWorker(aiWorker) : undefined;
+  const simulator = startSimulator(automaticMatches, defaultSimulatorIntervalMs, delay => schedulerDelay.push(delay));
   await simulator.ready;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -128,16 +196,17 @@ async function startEmbedded(published: Map<number, number>, settlementTimes: Ma
   if (!address || typeof address === 'string') throw new Error('No local server address');
   return {
     url: new URL(`ws://127.0.0.1:${address.port}/ws`),
-    predictionFans,
+    workloadFans,
+    aiSnapshot: values['ai-workload'] ? aiWorker.snapshot : undefined,
     async stop() {
       const closed = new Promise<void>(resolve => { server.close(() => resolve()); });
-      await Promise.all([closed, hub.close(), simulator.stop()]);
-      await prisma.$disconnect();
+      await Promise.all([closed, hub.close(), simulator.stop(), working?.stop()]);
+      await Promise.all([prisma.$disconnect(), simulatorDb.$disconnect()]);
     },
   };
 }
 
-async function submitFanPredictions(apiUrl: URL, fans: PredictionFan[]) {
+async function submitFanPredictions(apiUrl: URL, fans: WorkloadFan[]) {
   const get = (path: string) => fetch(new URL(`/api/matches/demo/${path}`, apiUrl), { signal: AbortSignal.timeout(30_000) });
   const response = await get('prediction-window');
   const window = predictionWindowSchema.parse(await response.json());
@@ -161,9 +230,55 @@ async function submitFanPredictions(apiUrl: URL, fans: PredictionFan[]) {
   return { accepted, rejectedDuplicates, submissionMs: Math.round((performance.now() - started) * 100) / 100 };
 }
 
+async function submitFanChat(apiUrl: URL, fans: WorkloadFan[]) {
+  const url = new URL('/api/matches/demo/chat', apiUrl);
+  const attempts = await Promise.all(fans.map(async ({ token }) =>
+    Promise.all(Array.from({ length: 6 }, async (_, index) => {
+      const response = await fetch(url, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: `Benchmark cheering ${index + 1}` }), signal: AbortSignal.timeout(30_000),
+      });
+      const body = await response.json();
+      if (response.status === 201) return { id: chatResponseSchema.parse(body).message.id };
+      return { throttled: response.status === 429 && /^\d+$/.test(response.headers.get('Retry-After') ?? '') };
+    })),
+  ));
+  const accepted = attempts.flatMap(attempt => attempt.flatMap(result => result.id ? [result.id] : []));
+  const limited = attempts.flat().filter(result => result.throttled).length;
+  const correctPerFan = attempts.every(attempt => attempt.filter(result => result.id).length === 5
+    && attempt.filter(result => result.throttled).length === 1);
+  return { accepted, limited, correctPerFan };
+}
+
+async function submitAskWorkload(apiUrl: URL, fans: WorkloadFan[]) {
+  await wait(1000);
+  const endpoint = new URL('/api/matches/demo/ask', apiUrl);
+  const results = await Promise.all(fans.map(async ({ token }) => Promise.all(Array.from({ length: 4 }, async () => {
+    const started = performance.now();
+    const response = await fetch(endpoint, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: 'What is the score?' }), signal: AbortSignal.timeout(30_000),
+    });
+    const body = await response.json();
+    if (response.status === 200) askAnswerSchema.parse(body);
+    return { status: response.status, ms: performance.now() - started };
+  }))));
+  return {
+    correctPerFan: results.every(items => items.filter(item => item.status === 200).length === 3
+      && items.filter(item => item.status === 429).length === 1),
+    answered: results.flat().filter(item => item.status === 200).length,
+    limited: results.flat().filter(item => item.status === 429).length,
+    responseMs: summary(results.flat().filter(item => item.status === 200).map(item => item.ms)),
+  };
+}
+
 async function benchmark(
-  url: URL, publicationTimes: Map<number, number> | null, predictionFans: PredictionFan[], settlementTimes: Map<number, number>,
+  url: URL, publicationTimes: Map<number, number> | null, workloadFans: WorkloadFan[],
+  settlementTimes: Map<number, number>, moderation: ModerationTiming[],
+  aiSnapshot?: ReturnType<typeof createAiWorker>['snapshot'],
 ) {
+  const predictionFans = workloadFans.slice(0, predictionFanCount);
+  const chatFans = workloadFans.slice(0, chatFanCount);
   url.searchParams.set('matchId', values.match);
   const matchesUrl = new URL('/api/matches', url);
   matchesUrl.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
@@ -177,9 +292,12 @@ async function benchmark(
   }
 
   const initial = await latestSeq();
+  const backlogBefore = await aiSnapshot?.();
+  const workloadStarted = performance.now();
   const fans: Fan[] = Array.from({ length: clientCount }, () => ({
     cursor: initial, receipts: new Map(), generation: 0, replayThrough: initial,
-    disconnectedAtSeq: initial, reconnectStart: 0, duplicate: [], disorder: [],
+    disconnectedAtSeq: initial, reconnectStart: 0, duplicate: [], disorder: [], chatIds: new Set(), chatDuplicates: 0,
+    commentarySeqs: new Set(),
   }));
 
   async function connect(fan: Fan) {
@@ -191,6 +309,22 @@ async function benchmark(
       const at = performance.now();
       try {
         const message = JSON.parse(raw.toString());
+        if (message.type === 'commentary' || message.type === 'innings-summary') {
+          const aiEvent = matchAiEventSchema.parse(message);
+          if (aiEvent.matchId !== values.match) throw new Error('Unexpected AI match');
+          if (aiEvent.type === 'commentary') {
+            if (fan.commentarySeqs.has(aiEvent.ballSeq)) throw new Error('Duplicate commentary event');
+            fan.commentarySeqs.add(aiEvent.ballSeq);
+          }
+          return;
+        }
+        if (message.type === 'chat') {
+          const chat = chatEventSchema.parse(message);
+          if (chat.matchId !== values.match) throw new Error('Unexpected match');
+          if (fan.chatIds.has(chat.message.id)) fan.chatDuplicates++;
+          fan.chatIds.add(chat.message.id);
+          return;
+        }
         if (message.type === 'leaderboard' || message.type === 'prediction-window') {
           const event = predictionEventSchema.parse(message);
           if (event.matchId !== values.match) throw new Error('Unexpected match');
@@ -234,12 +368,16 @@ async function benchmark(
   let windowObserved = false;
   let failure: string | undefined;
   let predictionResults: object | undefined;
+  let chatResults: object | undefined;
+  let aiResults: object | undefined;
   try {
     await Promise.all(fans.map(async fan => { await connect(fan); connected++; }));
     first = await latestSeq() + 1;
     end = first + liveBallCount - 1;
     const submissions = predictionFans.length > 0
       ? submitFanPredictions(matchesUrl, predictionFans).catch(() => null) : null;
+    const chatting = chatFans.length > 0 ? submitFanChat(matchesUrl, chatFans).catch(() => null) : null;
+    const asking = aiSnapshot ? submitAskWorkload(matchesUrl, workloadFans.slice(-askFanCount)).catch(() => null) : null;
     if (returning.length > 0) {
       const cut = first + Math.floor(liveBallCount / 4);
       if (!await until(() => stable.every(fan => fan.cursor >= cut), 30_000)) throw new Error('Feed stalled before reconnect');
@@ -283,6 +421,48 @@ async function benchmark(
       if (result.accepted !== predictionFans.length || result.rejectedDuplicates !== predictionFans.length
         || !correct || settlementMs === null || realtimeRecipients < stable.length) {
         throw new Error('Prediction workload assertions failed');
+      }
+    }
+    if (chatting) {
+      const result = await chatting;
+      if (!result) throw new Error('Chat workload failed to submit');
+      const historyUrl = new URL('/api/matches/demo/chat?limit=100', matchesUrl);
+      const history = chatHistorySchema.parse(await (await fetch(historyUrl, { signal: AbortSignal.timeout(connectTimeout) })).json());
+      const historyIds = new Set(history.messages.map(message => message.id));
+      const realtimeRecipients = fans.filter(fan => result.accepted.every(id => fan.chatIds.has(id))).length;
+      const chatDuplicates = fans.reduce((count, fan) => count + fan.chatDuplicates, 0);
+      const published = [...publicationTimes!.values()];
+      const ballsDuringModeration = published
+        .filter(at => moderation.some(call => call.started <= at && at < call.ended)).length;
+      const intervalsDuringModeration = published.slice(1).flatMap((current, index) => {
+        const previous = published[index]!;
+        return moderation.some(call => call.started < current && call.ended > previous) ? [current - previous] : [];
+      });
+      chatResults = {
+        accepted: result.accepted.length, rateLimited: result.limited, correctPerFan: result.correctPerFan,
+        historyCount: historyIds.size, realtimeRecipients, chatDuplicates, moderationCalls: moderation.length,
+        moderationDelayMs, moderationMs: summary(moderation.map(call => call.ended - call.started)), ballsDuringModeration,
+        intervalsDuringModerationMs: summary(intervalsDuringModeration),
+      };
+      if (!result.correctPerFan || moderation.length !== result.accepted.length || historyIds.size !== result.accepted.length
+        || !result.accepted.every(id => historyIds.has(id)) || realtimeRecipients < stable.length || chatDuplicates
+        || ballsDuringModeration === 0) throw new Error('Chat workload assertions failed');
+    }
+    if (asking && aiSnapshot && backlogBefore) {
+      const ask = await asking;
+      const queue = await aiSnapshot();
+      const recipients = stable.filter(fan => fan.commentarySeqs.size > 0).length;
+      const delays = [...commentaryTiming].flatMap(([seq, at]) => {
+        const committed = publicationTimes?.get(seq);
+        return committed === undefined ? [] : [at - committed];
+      });
+      aiResults = {
+        ask, recipients, queue, initialPending: backlogBefore.pending,
+        commentaryDelayMs: summary(delays),
+        jobsPerMinute: Math.round((queue.completed - backlogBefore.completed) * 60_000 / (performance.now() - workloadStarted) * 100) / 100,
+      };
+      if (!ask?.correctPerFan || queue.completed === 0 || queue.failed > 0 || recipients !== stable.length) {
+        throw new Error('AI workload assertions failed');
       }
     }
   } catch (error) {
@@ -335,11 +515,18 @@ async function benchmark(
   const invalidLatencies = latencies.filter(ms => !Number.isFinite(ms) || ms < 0).length;
   const slow = latencies.filter(ms => ms > threshold).length;
   const simulatorIntervals = [];
+  let slowestDelivery: ({ seq: number; intervalMs: number } & DeliveryTiming) | undefined;
   if (publicationTimes) {
     for (let seq = first + 1; seq <= end; seq++) {
       const previous = publicationTimes.get(seq - 1);
       const current = publicationTimes.get(seq);
-      if (previous !== undefined && current !== undefined) simulatorIntervals.push(current - previous);
+      if (previous !== undefined && current !== undefined) {
+        const intervalMs = current - previous;
+        simulatorIntervals.push(intervalMs);
+        if (!slowestDelivery || intervalMs > slowestDelivery.intervalMs) {
+          slowestDelivery = { seq, intervalMs, ...transactionTiming.get(seq) };
+        }
+      }
     }
   }
   console.log(JSON.stringify({
@@ -355,7 +542,8 @@ async function benchmark(
     simulatorIntervalsMs: summary(simulatorIntervals),
     simulatorIntervalSamplesMs: simulatorIntervals.map(ms => Math.round(ms * 100) / 100),
     intervalsOver3000Ms: simulatorIntervals.filter(ms => ms > 3000).length,
-    predictionResults, failure,
+    slowestDelivery, schedulerDelayMs: summary(schedulerDelay),
+    predictionResults, chatResults, aiResults, failure,
   }, null, 2));
   if (failure || !windowObserved || connected !== clientCount || missing || replayMissing || duplicates || outOfOrder
     || invalidLatencies || slow || successful !== reconnectCount || fans.some(fan => fan.failure)) {
@@ -365,9 +553,13 @@ async function benchmark(
 
 const publications = new Map<number, number>();
 const settlementTimes = new Map<number, number>();
-const embedded = values.embedded ? await startEmbedded(publications, settlementTimes) : undefined;
+const moderation: ModerationTiming[] = [];
+const embedded = values.embedded ? await startEmbedded(publications, settlementTimes, moderation) : undefined;
 try {
-  await benchmark(embedded?.url ?? new URL(values.url), embedded ? publications : null, embedded?.predictionFans ?? [], settlementTimes);
+  await benchmark(
+    embedded?.url ?? new URL(values.url), embedded ? publications : null, embedded?.workloadFans ?? [],
+    settlementTimes, moderation, embedded?.aiSnapshot,
+  );
 } finally {
   await embedded?.stop();
 }

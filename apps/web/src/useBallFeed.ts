@@ -1,16 +1,20 @@
 import {
-  ballEventSchema, predictionEventSchema, type BallEvent, type Leaderboard, type PredictionWindow,
+  ballEventSchema, chatEventSchema, matchAiEventSchema, predictionEventSchema,
+  type BallEvent, type ChatMessage, type Leaderboard, type MatchAiEvent, type PredictionWindow,
 } from '@krikbuzz/shared';
 import { useEffect, useState } from 'react';
+import { mergeChatMessages } from './chatApi';
 
 export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error';
 
 export function useBallFeed(matchId: string | null) {
   const [state, setState] = useState<ConnectionState>('disconnected');
-  const [lastBall, setLastBall] = useState<BallEvent | null>(null);
+  const [recentBalls, setRecentBalls] = useState<BallEvent[]>([]);
+  const [aiUpdates, setAiUpdates] = useState<MatchAiEvent[]>([]);
   const [leaderboard, setLeaderboard] = useState<Leaderboard | null>(null);
   const [windowUpdate, setWindowUpdate] = useState<PredictionWindow | null>(null);
   const [connections, setConnections] = useState(0);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -41,6 +45,21 @@ export function useBallFeed(matchId: string | null) {
           const message: unknown = JSON.parse(String(data));
           if (message && typeof message === 'object' && 'type' in message
             && typeof message.type === 'string' && message.type !== 'ball') {
+            if (message.type === 'commentary' || message.type === 'innings-summary') {
+              const event = matchAiEventSchema.safeParse(message);
+              if (event.success && event.data.matchId === matchId) {
+                setAiUpdates(previous => [...previous, event.data].slice(-40));
+              }
+              return;
+            }
+            if (message.type === 'chat') {
+              const event = chatEventSchema.safeParse(message);
+              if (event.success && event.data.matchId === matchId) {
+                const chat = { ...event.data.message, matchId };
+                setChatMessages(previous => mergeChatMessages(previous, [chat]));
+              }
+              return;
+            }
             const event = predictionEventSchema.safeParse(message);
             if (event.success && event.data.matchId === matchId) {
               if (event.data.type === 'leaderboard') setLeaderboard(event.data);
@@ -52,7 +71,7 @@ export function useBallFeed(matchId: string | null) {
           if (ball.matchId !== matchId) throw new Error('Unexpected match');
           if (ball.seq <= cursor) return;
           if (ball.seq !== cursor + 1) throw new Error('Missing delivery');
-          setLastBall(ball);
+          setRecentBalls(previous => [...previous, ball].slice(-12));
           cursor = ball.seq;
         } catch {
           setState('error');
@@ -71,9 +90,11 @@ export function useBallFeed(matchId: string | null) {
     }
 
     // Deferring the first connection lets StrictMode's setup/cleanup probe cancel it.
-    setLastBall(null);
+    setRecentBalls([]);
+    setAiUpdates([]);
     setLeaderboard(null);
     setWindowUpdate(null);
+    setChatMessages([]);
     setState(matchId ? 'connecting' : 'disconnected');
     retry = setTimeout(connect, 0);
     return () => {
@@ -84,5 +105,5 @@ export function useBallFeed(matchId: string | null) {
     };
   }, [matchId]);
 
-  return { state, lastBall, leaderboard, windowUpdate, connections };
+  return { state, lastBall: recentBalls.at(-1), recentBalls, aiUpdates, leaderboard, windowUpdate, connections, chatMessages };
 }

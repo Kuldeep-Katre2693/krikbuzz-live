@@ -3,9 +3,9 @@ import { Prisma, PrismaClient } from '../generated/prisma/client.ts';
 
 const schemas = new WeakMap<PrismaClient, string>();
 
-export function createPrismaClient(connectionString: string) {
+export function createPrismaClient(connectionString: string, maxConnections?: number) {
   const schema = new URL(connectionString).searchParams.get('schema') ?? undefined;
-  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }, { schema }) });
+  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString, max: maxConnections }, { schema }) });
   schemas.set(prisma, schema ?? 'public');
   return prisma;
 }

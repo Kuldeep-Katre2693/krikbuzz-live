@@ -1,4 +1,5 @@
 import { demoMatchId, type BallEvent, type MatchSummary, type PredictionWindow } from '@krikbuzz/shared';
+import { commentaryResult } from '../ai/jobs.ts';
 import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
 import { HttpError } from '../lib/http-error.ts';
 import { sqlSchema } from '../lib/prisma.ts';
@@ -17,10 +18,13 @@ const latestCycle = {
   ...latestInnings, where: { innings: { some: {} } }, include: { innings: latestInnings },
 } as const;
 
-interface PredictionUpdates {
+export interface MatchCommitUpdates {
   window?: PredictionWindow;
   leaderboardChanged: boolean;
   settlementMs?: number;
+  allocationMs?: number;
+  transactionStartMs?: number;
+  transactionMs?: number;
 }
 
 function ballEvent(ball: Prisma.BallGetPayload<{ include: typeof ballRelations }>): BallEvent {
@@ -49,26 +53,27 @@ function ballEvent(ball: Prisma.BallGetPayload<{ include: typeof ballRelations }
 export function createMatchService(
   prisma: PrismaClient,
   chooseOutcome = randomOutcome,
-  onCommitted?: (ball: BallEvent, updates: PredictionUpdates) => void,
+  onCommitted?: (ball: BallEvent, updates: MatchCommitUpdates) => void,
 ) {
   const schema = sqlSchema(prisma);
   async function generate(id: string, intervalMs?: number): Promise<BallEvent | null> {
     if (id !== demoMatchId) throw new HttpError(404, 'Match not found');
+    const started = performance.now();
     const committed = await prisma.$transaction(async (tx) => {
-      const [clock] = intervalMs === undefined ? [] :
-        await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
-      const schedule = clock && intervalMs !== undefined ? {
-        due: [{ nextAutoAt: null }, { nextAutoAt: { lte: clock.now } }],
-        next: new Date(clock.now.getTime() + intervalMs),
-      } : undefined;
-
       // The UPDATE takes the match row lock. A waiting writer sees the preceding commit.
-      const [match] = await tx.match.updateManyAndReturn({
-        where: { id, OR: schedule?.due },
-        data: { latestSeq: { increment: 1 }, nextAutoAt: schedule?.next },
-      });
+      const allocating = performance.now();
+      const [match] = intervalMs === undefined
+        ? await tx.match.updateManyAndReturn({ where: { id }, data: { latestSeq: { increment: 1 } } })
+        : await tx.$queryRaw<{ latestSeq: number; homeTeamId: string; awayTeamId: string }[]>`
+          UPDATE ${schema}."Match"
+          SET "latestSeq" = "latestSeq" + 1,
+              "nextAutoAt" = statement_timestamp()::timestamp + ${intervalMs}::int * interval '1 millisecond'
+          WHERE id = ${id} AND ("nextAutoAt" IS NULL OR "nextAutoAt" <= statement_timestamp()::timestamp)
+          RETURNING "latestSeq", "homeTeamId", "awayTeamId"
+        `;
+      const allocationMs = performance.now() - allocating;
       if (!match) {
-        if (schedule) return null;
+        if (intervalMs !== undefined) return null;
         throw new HttpError(404, 'Match not found');
       }
 
@@ -117,7 +122,7 @@ export function createMatchService(
       });
       const overFinished = ball.isLegal && ball.ballInOver === ballsPerOver;
       const inningsFinished = result.innings.completed;
-      const updates: PredictionUpdates = { leaderboardChanged: false };
+      const updates: MatchCommitUpdates = { leaderboardChanged: false, allocationMs, transactionStartMs: allocating - started };
       if (overFinished || inningsFinished) {
         const started = performance.now();
         updates.leaderboardChanged = await settleOver(tx, schema, ball, {
@@ -143,6 +148,7 @@ export function createMatchService(
     }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 15_000 });
     if (committed && onCommitted) {
       try {
+        committed.updates.transactionMs = performance.now() - started;
         onCommitted(committed.ball, committed.updates);
       } catch {
         console.error('Unable to publish committed delivery');
@@ -151,12 +157,19 @@ export function createMatchService(
     return committed?.ball ?? null;
   }
 
-  async function readBalls(id: string, since: number, through?: number, take?: number) {
+  async function readBalls(id: string, since: number, through?: number, take?: number, historical = false) {
     const balls = await prisma.ball.findMany({
       where: { matchId: id, seq: { gt: since, lte: through } },
-      orderBy: { seq: 'asc' }, take, include: ballRelations,
+      orderBy: { seq: 'asc' }, take, include: {
+        ...ballRelations,
+        commentaryJob: historical ? { select: { status: true, lines: true, generatedAt: true } } : undefined,
+      },
     });
-    return balls.map(ballEvent);
+    return balls.map(ball => {
+      const event = ballEvent(ball);
+      const commentary = ball.commentaryJob && commentaryResult(id, ball.seq, ball.commentaryJob);
+      return commentary ? { ...event, commentary } : event;
+    });
   }
 
   return {
@@ -189,7 +202,7 @@ export function createMatchService(
     },
 
     async balls(id: string, since: number): Promise<BallEvent[]> {
-      const balls = await readBalls(id, since);
+      const balls = await readBalls(id, since, undefined, undefined, true);
       if (balls.length === 0 && !await prisma.match.findUnique({ where: { id }, select: { id: true } })) {
         throw new HttpError(404, 'Match not found');
       }

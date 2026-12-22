@@ -1,6 +1,6 @@
 import { STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { BallEvent, Leaderboard, PredictionEvent, PredictionWindow } from '@krikbuzz/shared';
+import type { BallEvent, ChatEvent, Leaderboard, MatchAiEvent, PredictionEvent, PredictionWindow } from '@krikbuzz/shared';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { MatchService } from '../services/matches.ts';
 
@@ -140,7 +140,7 @@ export function attachBallHub(
     if (!feed.dispatching) void dispatch(ball.matchId, feed);
   }
 
-  function sendPredictionEvent(feed: MatchFeed, event: PredictionEvent) {
+  function sendNonBallEvent(feed: MatchFeed, event: PredictionEvent | ChatEvent | MatchAiEvent) {
     const payload = JSON.stringify(event);
     const bytes = Buffer.byteLength(payload);
     for (const client of feed.clients) send(client, payload, bytes);
@@ -155,7 +155,7 @@ export function attachBallHub(
         if (closing || feed.clients.size === 0) return;
         if (snapshot.asOfBallSeq > (feed.leaderboardSeq ?? -1)) {
           feed.leaderboardSeq = snapshot.asOfBallSeq;
-          sendPredictionEvent(feed, { type: 'leaderboard', ...snapshot });
+          sendNonBallEvent(feed, { type: 'leaderboard', ...snapshot });
         }
       }
     } catch {
@@ -173,7 +173,7 @@ export function attachBallHub(
       setImmediate(() => {
         if (closing || window.asOfBallSeq <= (feed.windowSeq ?? -1)) return;
         feed.windowSeq = window.asOfBallSeq;
-        sendPredictionEvent(feed, { type: 'prediction-window', ...window });
+        sendNonBallEvent(feed, { type: 'prediction-window', ...window });
       });
     }
     if (updates.leaderboardChanged && readLeaderboard) {
@@ -251,6 +251,14 @@ export function attachBallHub(
   return {
     publish,
     publishPredictions,
+    publishChat(event: ChatEvent) {
+      const feed = feeds.get(event.matchId);
+      if (!closing && feed) sendNonBallEvent(feed, event);
+    },
+    publishAi(event: MatchAiEvent) {
+      const feed = feeds.get(event.matchId);
+      if (!closing && feed) sendNonBallEvent(feed, event);
+    },
     get connectionCount() {
       return wss.clients.size;
     },

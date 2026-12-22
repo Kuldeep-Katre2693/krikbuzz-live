@@ -1,12 +1,17 @@
 import { predictionBuckets, type AuthResponse, type PredictionBucket } from '@krikbuzz/shared';
 import { useState, type FormEvent } from 'react';
-import { ApiError, loginFan } from './predictionApi';
+import { ApiError } from './api';
+import { loginFan } from './predictionApi';
 import { usePredictions } from './usePredictions';
 
 type Feed = Parameters<typeof usePredictions>[2];
 
-export function PredictionsPanel({ matchId, feed }: { matchId: string; feed: Feed }) {
-  const [session, setSession] = useState<AuthResponse>();
+export function PredictionsPanel({ matchId, feed, session, setSession }: {
+  matchId: string;
+  feed: Feed;
+  session?: AuthResponse;
+  setSession: (session?: AuthResponse) => void;
+}) {
   const token = session?.user.role === 'fan' ? session.token : undefined;
   const { board, window, own, publicError, privateError, refresh, submit } = usePredictions(matchId, token, feed);
   const [bucket, setBucket] = useState<PredictionBucket>('0-5');

@@ -22,6 +22,8 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
   predictions  Prediction[]
+  chatMessages ChatMessage[]
+  chatAttempts ChatAttempt[]
 }
 
 enum ExtraType {
@@ -61,6 +63,7 @@ model Match {
   awayTeam   Team         @relation("AwayTeam", fields: [awayTeamId], references: [id])
   cycles     MatchCycle[]
   balls      Ball[]
+  chatMessages ChatMessage[]
 }
 
 model MatchCycle {
@@ -91,6 +94,7 @@ model Innings {
   cycle         MatchCycle @relation(fields: [cycleId], references: [id])
   battingTeam   Team       @relation(fields: [battingTeamId], references: [id])
   balls         Ball[]
+  summaryJob    AiJob?
 
   @@unique([cycleId, number])
 }
@@ -119,6 +123,7 @@ model Ball {
   batter            Player     @relation("Batter", fields: [batterId], references: [id])
   bowler            Player     @relation("Bowler", fields: [bowlerId], references: [id])
   dismissedPlayer   Player?    @relation("Dismissed", fields: [dismissedPlayerId], references: [id])
+  commentaryJob     AiJob?
 
   @@unique([matchId, seq])
   @@index([inningsId, seq])
@@ -156,4 +161,56 @@ model Prediction {
   @@unique([userId, matchCycleId, innings, over])
   @@index([matchCycleId, status, innings, over])
   @@index([userId, createdAt, id])
+}
+
+model ChatMessage {
+  id        String   @id @default(cuid())
+  matchId   String
+  userId    String
+  text      String   @db.VarChar(500)
+  createdAt DateTime @default(now())
+  match     Match    @relation(fields: [matchId], references: [id])
+  user      User     @relation(fields: [userId], references: [id])
+
+  @@index([matchId, createdAt, id])
+  @@index([userId])
+}
+
+model ChatAttempt {
+  id        BigInt   @id @default(autoincrement())
+  userId    String
+  scope     String   @default("chat")
+  createdAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, scope, createdAt])
+  @@index([createdAt])
+}
+
+enum AiJobStatus {
+  PENDING
+  PROCESSING
+  RETRY
+  COMPLETED
+  UNAVAILABLE
+}
+
+model AiJob {
+  id          String      @id
+  ballId      String?     @unique
+  inningsId   String?     @unique
+  status      AiJobStatus @default(PENDING)
+  attempts    Int         @default(0)
+  createdAt   DateTime
+  availableAt DateTime
+  leaseToken  String?
+  lastError   String?
+  generatedAt DateTime?
+  provider    String?
+  model       String?
+  lines       String[]    @default([])
+  ball        Ball?       @relation(fields: [ballId], references: [id], onDelete: Cascade)
+  innings     Innings?    @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+
+  @@index([status, availableAt, createdAt, id])
 }

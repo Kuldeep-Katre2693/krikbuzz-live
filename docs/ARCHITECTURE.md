@@ -10,7 +10,7 @@ Ball simulator → PostgreSQL transaction → committed ball → WebSocket fanou
 
 ## Frontend
 
-React and Vite serve the development page with feed status, fan sign-in, prediction controls, and standings. The client uses relative API URLs and a same-origin `ws` or `wss` connection. Vite proxies `/api` and WebSocket upgrades on `/ws` during development. The feed hook holds the last applied ball and cursor together, skips duplicates, reconnects on gaps, and uses capped exponential backoff with jitter. The cursor starts at zero on a fresh mount. Shared TypeScript types, Zod schemas, and constants live in `packages/shared`.
+React and Vite serve the development page with feed status, fan sign-in, prediction controls, standings, and chat. The client uses relative API URLs and a same-origin `ws` or `wss` connection. Vite proxies `/api` and WebSocket upgrades on `/ws` during development. The feed hook holds the last applied ball and cursor together, skips duplicates, reconnects on gaps, and uses capped exponential backoff with jitter. The cursor starts at zero on a fresh mount. Shared TypeScript types, Zod schemas, and constants live in `packages/shared`.
 
 ## API
 
@@ -44,7 +44,7 @@ Outcome selection and score application are separate. A wide or no-ball adds one
 
 The first innings ends at 120 legal balls or 10 wickets. The next delivery opens the chase with a target of first innings runs plus one. The chase ends at the target or either innings limit. When innings one ends, the delivery transaction reserves a cycle with the next ordinal and no innings. The finished cycle remains current until the next delivery creates innings one and the first ball in that reserved cycle atomically. Bootstrap takes the match row lock to restore a missing reservation when upgrading an existing chase. Earlier innings and balls remain available, and the public ID and sequence counter carry through every cycle.
 
-The API starts the timer explicitly after bootstrap, attempts the first automatic tick before accepting requests, and waits for an active tick before disconnecting PostgreSQL. Automatic simulation defaults to 2300 ms and uses the database clock and a conditional update of `nextAutoAt` to claim the next slot. If a competing instance already claimed the slot, the timer retries after a short delay. Manual simulation takes the same write lock and leaves the automatic schedule intact. After a restart the next tick reads PostgreSQL and continues the persisted score and sequence.
+The API starts the timer explicitly after bootstrap, attempts the first automatic tick before accepting requests, and waits for an active tick before disconnecting PostgreSQL. Automatic simulation defaults to 2300 ms and uses a dedicated pool with one connection, leaving the main pool for fan requests and AI job queries. A conditional update uses the database statement clock to claim and schedule the next slot while incrementing the sequence in one round trip. If a competing instance already claimed the slot, the timer retries after a short delay. Manual simulation takes the same database row lock and leaves the automatic schedule intact. After a restart the next tick reads PostgreSQL and continues the persisted score and sequence.
 
 Public REST endpoints are `GET /api/matches` for `{matches:[...]}` and `GET /api/matches/:id/balls?since=<seq>` for `{balls:[...]}` ordered strictly after the cursor. Admin Bearer authentication protects `POST /api/matches/:id/simulate`, which returns HTTP 201 and `{ball:{...}}` after commit.
 
@@ -111,9 +111,33 @@ query-interpreter.ts:196:21             interpretNode
 query-interpreter.ts:304:52             interpretNode
 ```
 
-## AI worker
+## Chat and moderation
 
-After persistence, hand off commentary generation asynchronously so provider latency and failures cannot delay ball delivery. Supply committed match data to Groq for commentary and Ask the Match. Use verified statistics and handle unavailable data explicitly.
+`POST /api/matches/:id/chat` applies fan authorization, strict Zod input validation, and a public match lookup before rate limiting. `ChatAttempt` contains only the fan ID and attempt time. On the configured PostgreSQL connection, a Read Committed transaction takes `FOR NO KEY UPDATE` on that fan's user row, reads the database clock and five latest attempts, and inserts a reservation if the fifth-most-recent attempt is at least ten seconds old. Each process uses the same lock and source of time. Other users' reservations can proceed concurrently. Indexed cleanup every 15 minutes removes attempts older than an hour.
+
+The reservation commits before contacting Groq. The API holds no transaction, connection, or lock while awaiting the provider. Automatic simulation, prediction settlement, and WebSocket ball publication use their existing paths. A database error during message insertion leaves the reservation in place, and publication failure leaves a successfully committed message available through history.
+
+The reusable provider uses Groq's Chat Completions API with a bounded deadline. The moderation layer sends fixed system instructions and a JSON-encoded user message in separate roles. It permits ordinary cricket criticism and rivalry, and blocks targeted abuse, threats, hate, obvious abusive obfuscation, and attempts to control the moderator. Groq strict output and a local Zod check require a consistent allow flag and category. Blocked messages return 422. Unavailable providers and invalid decisions return 503. The server stores neither rejected text nor upstream payloads. See [configuration and live verification](../README.md#fan-chat).
+
+`ChatMessage` stores approved text with user and public match foreign keys. After commit, the hub publishes a typed `chat` event to that match using its existing socket backpressure handling. Chat uses its own message ID without moving the ball cursor. Public history is bounded and paginates by timestamp and ID through an indexed query. The browser renders message contents as text and merges REST, POST, and WebSocket results by message ID. Live chat across API processes requires a shared publication channel.
+
+The final 50-viewer mixed-load run delivered all balls and approved chat messages, with a maximum of 2596.15 ms between deliveries overlapping pending moderation. A 3142.19 ms interval occurred outside moderation. All five live Groq checks produced the expected decision. See [Phase 6 measurements](../README.md#phase-6-load-results).
+
+## Match AI
+
+PostgreSQL schedules an `AiJob` through an after-insert trigger on `Ball`, and an after-write trigger on a completed `Innings`. Each job has exactly one subject and the database enforces unique ball and innings keys. The migration backfills job records for existing deliveries and completed innings. Ball and job inserts share a commit without any API call or extra application round trip.
+
+The worker uses one bounded processing lane and claims ready jobs and expired leases with a single `FOR UPDATE SKIP LOCKED` statement. `availableAt` is the due time or the lease deadline depending on status. Inference starts after the claim commits. Completion requires the claim token and processing status, so a worker with an expired lease cannot overwrite another worker's result. The worker persists a result and metadata before sending a typed follow-up event. Graceful shutdown waits for the current bounded provider call. A process crash leaves the lease reclaimable.
+
+Retryable failures retain their jobs with jittered backoff. HTTP 429 respects `Retry-After` and exhausted request or token reset headers. Repeated invalid wording becomes terminal after four attempts. A worker grant declined by the local quota coordinator does not consume a job attempt. The public API exposes pending, unavailable, and complete states without private errors or metrics. Only a completed provider result is labeled AI commentary.
+
+The commentary prompt uses a committed ball identity, outcome, and bat or extra runs. Groq writes a short delivery clause and an optional score clause using a constrained grammar. The validator checks the delivery identity and permits only wording consistent with the delivery's factual type. The server fills placeholders for player names and totals. The summary uses exactly three independently validated lines and stored facts from the completed innings. The browser keeps deterministic delivery details visible whether or not AI wording exists.
+
+Ask uses the shared credential and a separate database rate-limit scope. A structured model classifies a question into a fixed cricket intent and validated player or cycle parameter. The server rejects private and injected instructions, then reads only cricket records inside a Repeatable Read transaction. It computes tied leaders, batting, wickets, legal overs, chase numbers, and completed results in TypeScript and formats numerical answers deterministically. The model has no database tool or arbitrary query path.
+
+The shared in-process quota manager enforces rolling per-minute and per-day request caps. Background work leaves some request and concurrency capacity for chat and Ask. Groq organization caps remain authoritative across API processes or restarts. Realtime events are process-local. Queue state and completed output remain in PostgreSQL. The rolling counters are local process memory and reset on restart.
+
+The server emits aggregate scheduler delay, committed delivery interval, transaction duration, sequence-allocation round-trip time, publication time, AI latency, queue depth and age, outcome counts, token usage, and provider 429s every minute. The sequence-allocation timing includes database round-trip time and lock wait. It is not a direct PostgreSQL lock-wait measurement. Prompts, credentials, and provider response bodies are outside metric logs. See [capacity, examples, and verification](../README.md#match-ai).
 
 ## Future Redis scaling
 
