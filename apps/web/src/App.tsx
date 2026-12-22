@@ -1,5 +1,6 @@
 import { demoMatchId, healthPath, healthResponseSchema } from '@krikbuzz/shared';
 import { useEffect, useState } from 'react';
+import { PredictionsPanel } from './PredictionsPanel';
 import { useBallFeed } from './useBallFeed';
 
 const healthLabels = {
@@ -10,7 +11,8 @@ const healthLabels = {
 
 export function App() {
   const [health, setHealth] = useState<keyof typeof healthLabels>('loading');
-  const { state, lastBall } = useBallFeed(demoMatchId);
+  const feed = useBallFeed(demoMatchId);
+  const { state, lastBall } = feed;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -44,6 +46,7 @@ export function App() {
       <p role="status" data-health={health}>{healthLabels[health]}</p>
       <p role="status">Live feed {state}</p>
       {lastBall && <p>Latest delivery {lastBall.seq}</p>}
+      <PredictionsPanel key={demoMatchId} matchId={demoMatchId} feed={feed} />
     </main>
   );
 }

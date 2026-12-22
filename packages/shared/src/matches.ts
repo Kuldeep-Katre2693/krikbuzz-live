@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const demoMatchId = 'demo';
+export const oversPerInnings = 20;
 
 export interface CricketScore {
   runs: number;

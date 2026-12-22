@@ -1,5 +1,7 @@
 import { demoMatchId } from '@krikbuzz/shared';
 import type { PrismaClient } from '../generated/prisma/client.ts';
+import { sqlSchema } from '../lib/prisma.ts';
+import { readCycles, reserveNextCycle } from './cycles.ts';
 
 const teams = [
   {
@@ -21,10 +23,19 @@ const teams = [
 ] as const;
 
 export async function bootstrapDemo(prisma: PrismaClient) {
+  const schema = sqlSchema(prisma);
   await prisma.$transaction(async (tx) => {
     // Serialize first-time startup without holding a session lock on a pooled connection.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(82132, 3)`;
-    if (await tx.match.findUnique({ where: { id: demoMatchId }, select: { id: true } })) return;
+    const [existing] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM ${schema}."Match" WHERE id = ${demoMatchId} FOR NO KEY UPDATE
+    `;
+    if (existing) {
+      // Recover a reservation for a live or finished chase created before this release.
+      const { cycle, innings, upcoming } = await readCycles(tx, demoMatchId);
+      if (!upcoming && (innings.number === 2 || innings.completed)) await reserveNextCycle(tx, cycle);
+      return;
+    }
 
     await tx.team.createMany({ data: teams.map(({ id, name }) => ({ id, name })) });
     await tx.player.createMany({

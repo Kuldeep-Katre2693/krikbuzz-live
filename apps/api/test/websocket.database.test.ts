@@ -8,7 +8,7 @@ import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { createApp } from '../src/app.ts';
-import { loadEnvironment } from '../src/config/env.ts';
+import { defaultSimulatorIntervalMs, loadEnvironment } from '../src/config/env.ts';
 import { createPrismaClient } from '../src/lib/prisma.ts';
 import { attachBallHub } from '../src/realtime/hub.ts';
 import { createAuthService } from '../src/services/auth.ts';
@@ -272,7 +272,7 @@ describe.skipIf(!databaseUrl)('WebSocket integration with PostgreSQL', () => {
   test('publishes automatic simulation through the same committed path', async () => {
     const cursor = await latest();
     const fan = await connect(cursor);
-    const simulator = startSimulator(server.matches, 2500);
+    const simulator = startSimulator(server.matches, defaultSimulatorIntervalMs);
     try {
       await simulator.ready;
       expect(await fan.receive(1)).toEqual([cursor + 1]);

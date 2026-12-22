@@ -1,6 +1,6 @@
 import { STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { BallEvent } from '@krikbuzz/shared';
+import type { BallEvent, Leaderboard, PredictionEvent, PredictionWindow } from '@krikbuzz/shared';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { MatchService } from '../services/matches.ts';
 
@@ -19,6 +19,10 @@ interface MatchFeed {
   dispatched: number;
   newest?: BallEvent;
   dispatching: boolean;
+  windowSeq?: number;
+  leaderboardSeq?: number;
+  leaderboardDirty?: boolean;
+  readingLeaderboard?: boolean;
 }
 
 function parseSubscription(target: string) {
@@ -40,14 +44,18 @@ function reject(socket: Duplex, status: number) {
 export function attachBallHub(
   server: Server,
   history: Pick<MatchService, 'latestSeq' | 'ballBatch'>,
-  { heartbeatMs = 30_000, maxBufferedBytes = 1_048_576 } = {},
+  { heartbeatMs = 30_000, maxBufferedBytes = 1_048_576, readLeaderboard }: {
+    heartbeatMs?: number;
+    maxBufferedBytes?: number;
+    readLeaderboard?: (matchId: string) => Promise<Leaderboard>;
+  } = {},
 ) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false });
   const feeds = new Map<string, MatchFeed>();
   const upgrading = new Set<Duplex>();
   let closing = false;
 
-  function send(client: Subscription, seq: number, payload: string, bytes: number) {
+  function send(client: Subscription, payload: string, bytes: number, seq?: number) {
     if (client.socket.readyState !== WebSocket.OPEN) return false;
     if (client.socket.bufferedAmount + bytes > maxBufferedBytes) {
       client.socket.terminate();
@@ -56,7 +64,7 @@ export function attachBallHub(
     client.socket.send(payload, error => {
       if (error) client.socket.terminate();
     });
-    client.cursor = seq;
+    if (seq !== undefined) client.cursor = seq;
     return true;
   }
 
@@ -77,7 +85,7 @@ export function attachBallHub(
         for (const ball of balls) {
           if (ball.seq !== client.cursor + 1) throw new Error('Non-contiguous replay');
           const payload = JSON.stringify(ball);
-          if (!send(client, ball.seq, payload, Buffer.byteLength(payload))) return;
+          if (!send(client, payload, Buffer.byteLength(payload), ball.seq)) return;
         }
       }
     } catch {
@@ -93,7 +101,7 @@ export function attachBallHub(
       client.target = Math.max(client.target, ball.seq);
       if (client.replaying) continue;
       if (ball.seq === client.cursor + 1) {
-        send(client, ball.seq, payload, bytes);
+        send(client, payload, bytes, ball.seq);
       } else {
         client.replaying = true;
         void replay(ball.matchId, client);
@@ -130,6 +138,51 @@ export function attachBallHub(
     if (closing || !feed || ball.seq <= feed.dispatched || ball.seq <= (feed.newest?.seq ?? 0)) return;
     feed.newest = ball;
     if (!feed.dispatching) void dispatch(ball.matchId, feed);
+  }
+
+  function sendPredictionEvent(feed: MatchFeed, event: PredictionEvent) {
+    const payload = JSON.stringify(event);
+    const bytes = Buffer.byteLength(payload);
+    for (const client of feed.clients) send(client, payload, bytes);
+  }
+
+  async function publishLeaderboard(matchId: string, feed: MatchFeed) {
+    if (!readLeaderboard) return;
+    try {
+      while (feed.leaderboardDirty && !closing && feed.clients.size > 0) {
+        feed.leaderboardDirty = false;
+        const snapshot = await readLeaderboard(matchId);
+        if (closing || feed.clients.size === 0) return;
+        if (snapshot.asOfBallSeq > (feed.leaderboardSeq ?? -1)) {
+          feed.leaderboardSeq = snapshot.asOfBallSeq;
+          sendPredictionEvent(feed, { type: 'leaderboard', ...snapshot });
+        }
+      }
+    } catch {
+      console.error('Unable to publish leaderboard update');
+    } finally {
+      feed.readingLeaderboard = false;
+    }
+  }
+
+  function publishPredictions(matchId: string, updates: { window?: PredictionWindow; leaderboardChanged: boolean }) {
+    const feed = feeds.get(matchId);
+    if (closing || !feed) return;
+    if (updates.window) {
+      const window = updates.window;
+      setImmediate(() => {
+        if (closing || window.asOfBallSeq <= (feed.windowSeq ?? -1)) return;
+        feed.windowSeq = window.asOfBallSeq;
+        sendPredictionEvent(feed, { type: 'prediction-window', ...window });
+      });
+    }
+    if (updates.leaderboardChanged && readLeaderboard) {
+      feed.leaderboardDirty = true;
+      if (!feed.readingLeaderboard) {
+        feed.readingLeaderboard = true;
+        setImmediate(() => { void publishLeaderboard(matchId, feed); });
+      }
+    }
   }
 
   async function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
@@ -197,6 +250,7 @@ export function attachBallHub(
   let shutdown: Promise<void> | undefined;
   return {
     publish,
+    publishPredictions,
     get connectionCount() {
       return wss.clients.size;
     },

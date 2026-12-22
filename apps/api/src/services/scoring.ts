@@ -1,7 +1,7 @@
-import type { CricketScore, ExtraType } from '@krikbuzz/shared';
+import { oversPerInnings, type CricketScore, type ExtraType } from '@krikbuzz/shared';
 
 export const ballsPerOver = 6;
-const maxLegalBalls = 20 * ballsPerOver;
+const maxLegalBalls = oversPerInnings * ballsPerOver;
 const maxWickets = 10;
 
 const batRuns = [0, 1, 2, 3, 4, 6] as const;

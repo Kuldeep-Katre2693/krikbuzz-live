@@ -1,4 +1,6 @@
-import { ballEventSchema, type BallEvent } from '@krikbuzz/shared';
+import {
+  ballEventSchema, predictionEventSchema, type BallEvent, type Leaderboard, type PredictionWindow,
+} from '@krikbuzz/shared';
 import { useEffect, useState } from 'react';
 
 export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error';
@@ -6,6 +8,9 @@ export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'dis
 export function useBallFeed(matchId: string | null) {
   const [state, setState] = useState<ConnectionState>('disconnected');
   const [lastBall, setLastBall] = useState<BallEvent | null>(null);
+  const [leaderboard, setLeaderboard] = useState<Leaderboard | null>(null);
+  const [windowUpdate, setWindowUpdate] = useState<PredictionWindow | null>(null);
+  const [connections, setConnections] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -27,6 +32,7 @@ export function useBallFeed(matchId: string | null) {
       connection.onopen = () => {
         if (!active) return;
         setState('connected');
+        setConnections(count => count + 1);
         stable = setTimeout(() => { attempts = 0; }, 5000);
       };
       connection.onmessage = ({ data }) => {
@@ -34,7 +40,14 @@ export function useBallFeed(matchId: string | null) {
         try {
           const message: unknown = JSON.parse(String(data));
           if (message && typeof message === 'object' && 'type' in message
-            && typeof message.type === 'string' && message.type !== 'ball') return;
+            && typeof message.type === 'string' && message.type !== 'ball') {
+            const event = predictionEventSchema.safeParse(message);
+            if (event.success && event.data.matchId === matchId) {
+              if (event.data.type === 'leaderboard') setLeaderboard(event.data);
+              if (event.data.type === 'prediction-window') setWindowUpdate(event.data);
+            }
+            return;
+          }
           const ball = ballEventSchema.parse(message);
           if (ball.matchId !== matchId) throw new Error('Unexpected match');
           if (ball.seq <= cursor) return;
@@ -59,6 +72,8 @@ export function useBallFeed(matchId: string | null) {
 
     // Deferring the first connection lets StrictMode's setup/cleanup probe cancel it.
     setLastBall(null);
+    setLeaderboard(null);
+    setWindowUpdate(null);
     setState(matchId ? 'connecting' : 'disconnected');
     retry = setTimeout(connect, 0);
     return () => {
@@ -69,5 +84,5 @@ export function useBallFeed(matchId: string | null) {
     };
   }, [matchId]);
 
-  return { state, lastBall };
+  return { state, lastBall, leaderboard, windowUpdate, connections };
 }

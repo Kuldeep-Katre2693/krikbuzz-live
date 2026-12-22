@@ -1,7 +1,10 @@
-import { demoMatchId, type BallEvent, type MatchSummary } from '@krikbuzz/shared';
+import { demoMatchId, type BallEvent, type MatchSummary, type PredictionWindow } from '@krikbuzz/shared';
 import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
 import { HttpError } from '../lib/http-error.ts';
-import { cricketScore, randomOutcome, scoreDelivery } from './scoring.ts';
+import { sqlSchema } from '../lib/prisma.ts';
+import { latestInnings, readCycles, reserveNextCycle } from './cycles.ts';
+import { createPredictionService, predictionWindow, settleOver } from './predictions.ts';
+import { ballsPerOver, cricketScore, randomOutcome, scoreDelivery } from './scoring.ts';
 
 const named = { id: true, name: true } as const;
 const ballRelations = {
@@ -10,8 +13,15 @@ const ballRelations = {
   dismissedPlayer: { select: named },
   innings: { select: { cycleId: true, number: true } },
 } satisfies Prisma.BallInclude;
-const latestInnings = { orderBy: { number: 'desc' }, take: 1 } as const;
-const latestCycle = { ...latestInnings, include: { innings: latestInnings } } as const;
+const latestCycle = {
+  ...latestInnings, where: { innings: { some: {} } }, include: { innings: latestInnings },
+} as const;
+
+interface PredictionUpdates {
+  window?: PredictionWindow;
+  leaderboardChanged: boolean;
+  settlementMs?: number;
+}
 
 function ballEvent(ball: Prisma.BallGetPayload<{ include: typeof ballRelations }>): BallEvent {
   return {
@@ -39,8 +49,9 @@ function ballEvent(ball: Prisma.BallGetPayload<{ include: typeof ballRelations }
 export function createMatchService(
   prisma: PrismaClient,
   chooseOutcome = randomOutcome,
-  onCommitted?: (ball: BallEvent) => void,
+  onCommitted?: (ball: BallEvent, updates: PredictionUpdates) => void,
 ) {
+  const schema = sqlSchema(prisma);
   async function generate(id: string, intervalMs?: number): Promise<BallEvent | null> {
     if (id !== demoMatchId) throw new HttpError(404, 'Match not found');
     const committed = await prisma.$transaction(async (tx) => {
@@ -61,19 +72,13 @@ export function createMatchService(
         throw new HttpError(404, 'Match not found');
       }
 
-      let cycle = await tx.matchCycle.findFirstOrThrow({
-        where: { matchId: id }, orderBy: { number: 'desc' }, include: { innings: latestInnings },
-      });
-      let innings = cycle.innings[0]!;
+      let { cycle, innings, upcoming } = await readCycles(tx, id);
       if (cycle.completedAt) {
-        cycle = await tx.matchCycle.create({
-          data: {
-            matchId: id, number: cycle.number + 1,
-            innings: { create: { number: 1, battingTeamId: match.homeTeamId } },
-          },
-          include: { innings: latestInnings },
+        cycle = upcoming ?? await reserveNextCycle(tx, cycle);
+        upcoming = null;
+        innings = await tx.innings.create({
+          data: { cycleId: cycle.id, number: 1, battingTeamId: match.homeTeamId },
         });
-        innings = cycle.innings[0]!;
       } else if (innings.completed) {
         innings = await tx.innings.create({
           data: { cycleId: cycle.id, number: 2, battingTeamId: match.awayTeamId, target: innings.runs + 1 },
@@ -96,7 +101,12 @@ export function createMatchService(
       const dismissedPlayerId = result.delivery.isWicket ? batter.id : null;
 
       await tx.innings.update({ where: { id: innings.id }, data: result.innings });
-      if (result.innings.completed && innings.number === 2) {
+      const cycleCompleted = result.innings.completed && innings.number === 2;
+      const reserve = !upcoming && (innings.number === 2 || result.innings.completed);
+      if (reserve) {
+        upcoming = await reserveNextCycle(tx, cycle);
+      }
+      if (cycleCompleted) {
         await tx.matchCycle.update({ where: { id: cycle.id }, data: { completedAt: new Date() } });
       }
       const ball = await tx.ball.create({
@@ -105,22 +115,40 @@ export function createMatchService(
           batterId: batter.id, bowlerId: bowler.id, dismissedPlayerId,
         },
       });
-      return ballEvent({
+      const overFinished = ball.isLegal && ball.ballInOver === ballsPerOver;
+      const inningsFinished = result.innings.completed;
+      const updates: PredictionUpdates = { leaderboardChanged: false };
+      if (overFinished || inningsFinished) {
+        const started = performance.now();
+        updates.leaderboardChanged = await settleOver(tx, schema, ball, {
+          cycleId: cycle.id, number: innings.number, completed: inningsFinished,
+        });
+        if (updates.leaderboardChanged) updates.settlementMs = performance.now() - started;
+      }
+      if (ball.ballInOver === 1 || overFinished || inningsFinished || reserve) {
+        updates.window = predictionWindow({
+          matchId: id, asOfBallSeq: ball.seq, cycleId: cycle.id, cycleCompleted,
+          innings: innings.number, inningsCompleted: inningsFinished,
+          legalBalls: ball.scoreLegalBalls, lastOver: ball.over, upcomingCycleId: upcoming?.id ?? null,
+        });
+      }
+      const event = ballEvent({
         ...ball,
         batter: { id: batter.id, name: batter.name },
         bowler: { id: bowler.id, name: bowler.name },
         dismissedPlayer: dismissedPlayerId ? { id: batter.id, name: batter.name } : null,
         innings,
       });
+      return { ball: event, updates };
     }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 15_000 });
     if (committed && onCommitted) {
       try {
-        onCommitted(committed);
+        onCommitted(committed.ball, committed.updates);
       } catch {
         console.error('Unable to publish committed delivery');
       }
     }
-    return committed;
+    return committed?.ball ?? null;
   }
 
   async function readBalls(id: string, since: number, through?: number, take?: number) {
@@ -132,6 +160,7 @@ export function createMatchService(
   }
 
   return {
+    predictions: createPredictionService(prisma),
     async latestSeq(id: string) {
       const match = await prisma.match.findUnique({ where: { id }, select: { latestSeq: true } });
       return match?.latestSeq ?? null;

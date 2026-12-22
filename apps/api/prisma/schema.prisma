@@ -21,6 +21,7 @@ model User {
   role         Role     @default(fan)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+  predictions  Prediction[]
 }
 
 enum ExtraType {
@@ -69,6 +70,7 @@ model MatchCycle {
   completedAt DateTime?
   match       Match     @relation(fields: [matchId], references: [id])
   innings     Innings[]
+  predictions Prediction[]
 
   @@unique([matchId, number])
 }
@@ -120,4 +122,38 @@ model Ball {
 
   @@unique([matchId, seq])
   @@index([inningsId, seq])
+  @@index([inningsId, over])
+}
+
+enum RunsBucket {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum PredictionStatus {
+  PENDING
+  SETTLED
+  CANCELLED
+}
+
+model Prediction {
+  id           String           @id @default(cuid())
+  userId       String
+  matchCycleId String
+  innings      Int
+  over         Int
+  bucket       RunsBucket
+  status       PredictionStatus @default(PENDING)
+  actualBucket RunsBucket?
+  actualRuns   Int?
+  points       Int              @default(0)
+  createdAt    DateTime         @default(now())
+  settledAt    DateTime?
+  user         User             @relation(fields: [userId], references: [id])
+  cycle        MatchCycle       @relation(fields: [matchCycleId], references: [id])
+
+  @@unique([userId, matchCycleId, innings, over])
+  @@index([matchCycleId, status, innings, over])
+  @@index([userId, createdAt, id])
 }

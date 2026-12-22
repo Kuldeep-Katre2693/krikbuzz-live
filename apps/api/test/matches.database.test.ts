@@ -10,7 +10,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { createApp } from '../src/app.ts';
-import { loadEnvironment } from '../src/config/env.ts';
+import { defaultSimulatorIntervalMs, loadEnvironment } from '../src/config/env.ts';
 import type { Ball } from '../src/generated/prisma/client.ts';
 import { createPrismaClient } from '../src/lib/prisma.ts';
 import { createAuthService } from '../src/services/auth.ts';
@@ -206,13 +206,13 @@ describe.skipIf(!databaseUrl)('PostgreSQL matches integration', () => {
   test('rolls back failed scoring and serializes manual and competing automatic deliveries', async () => {
     const before = (await matches.list())[0]!;
     const broken = createMatchService(prisma, () => { throw new Error('fixture failure'); });
-    await expect(broken.simulateAutomatically(2500)).rejects.toThrow('fixture failure');
+    await expect(broken.simulateAutomatically(defaultSimulatorIntervalMs)).rejects.toThrow('fixture failure');
     expect((await matches.list())[0]).toEqual(before);
     outcome = { kind: 'wide' };
     const [manual, firstAuto, secondAuto] = await Promise.all([
       client.post(simulatePath).auth(adminToken, { type: 'bearer' }).expect(201),
-      matches.simulateAutomatically(2500),
-      matches.simulateAutomatically(2500),
+      matches.simulateAutomatically(defaultSimulatorIntervalMs),
+      matches.simulateAutomatically(defaultSimulatorIntervalMs),
     ]);
     const automatic = [firstAuto, secondAuto].filter(ball => ball !== null);
     expect(automatic).toHaveLength(1);
@@ -243,7 +243,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL matches integration', () => {
         cwd: apiDirectory,
         env: {
           ...process.env, DATABASE_URL: fixtureUrl, JWT_SECRET: secret, PORT: String(port),
-          SIMULATOR_ENABLED: 'true', SIMULATOR_INTERVAL_MS: '2500',
+          SIMULATOR_ENABLED: 'true', SIMULATOR_INTERVAL_MS: String(defaultSimulatorIntervalMs),
         },
         stdio: ['ignore', 'pipe', 'inherit'],
       });

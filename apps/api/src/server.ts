@@ -19,10 +19,13 @@ try {
   console.error('Unable to initialize the demo match', error instanceof Error ? error.name : 'Unknown error');
   process.exit(1);
 }
-const matches = createMatchService(prisma, undefined, ball => hub.publish(ball));
+const matches = createMatchService(prisma, undefined, (ball, updates) => {
+  hub.publish(ball);
+  hub.publishPredictions(ball.matchId, updates);
+});
 const app = createApp(createAuthService(prismaUsers(prisma), secret), matches);
 const server = createServer(app);
-const hub = attachBallHub(server, matches);
+const hub = attachBallHub(server, matches, { readLeaderboard: matches.predictions.leaderboard });
 const simulator = SIMULATOR_ENABLED ? startSimulator(matches, SIMULATOR_INTERVAL_MS) : undefined;
 await simulator?.ready;
 
