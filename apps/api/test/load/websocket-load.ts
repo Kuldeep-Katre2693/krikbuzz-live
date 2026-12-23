@@ -27,12 +27,13 @@ import { hashPassword } from '../../src/services/passwords.ts';
 import { startSimulator } from '../../src/services/simulator.ts';
 import { prismaUsers } from '../../src/services/users.ts';
 import { fixtureAiProvider } from '../fixtures/match-ai.ts';
-import { deliveryLatency, latencyVerdict, observedIntervals, sampleClock, synchronizeClock,
+import { crossClockInterval, deliveryLatency, latencyVerdict, observedIntervals, sampleClock, synchronizeClock,
   type ClockSample, type ObservedDelivery } from './clock.ts';
 
 const { values } = parseArgs({
   options: {
     url: { type: 'string', default: 'ws://127.0.0.1:3000/ws' },
+    'peer-url': { type: 'string' },
     match: { type: 'string', default: 'demo' },
     clients: { type: 'string', default: '50' },
     balls: { type: 'string', default: '20' },
@@ -69,15 +70,18 @@ if (chatFanCount > 0 && (!values.embedded || values.match !== 'demo' || chatFanC
   throw new Error('--chat-fans requires --embedded and demo, and allows at most 20 fans');
 }
 if (askFanCount && (!values.embedded || values.match !== 'demo')) throw new Error('--ai-workload requires embedded demo');
+if (values.embedded && values['peer-url']) throw new Error('--peer-url requires two external servers');
 
 interface Receipt {
   at: number;
   delivery: ObservedDelivery;
   generation: number;
+  backend: number;
 }
 
 interface Fan {
   socket?: WebSocket;
+  backend: number;
   cursor: number;
   receipts: Map<number, Receipt>;
   generation: number;
@@ -284,6 +288,13 @@ async function benchmark(
   const predictionFans = workloadFans.slice(0, predictionFanCount);
   const chatFans = workloadFans.slice(0, chatFanCount);
   url.searchParams.set('matchId', values.match);
+  const endpoints = [url];
+  if (values['peer-url']) {
+    const peer = new URL(values['peer-url']);
+    if (peer.origin === url.origin) throw new Error('--peer-url must use a different origin');
+    peer.searchParams.set('matchId', values.match);
+    endpoints.push(peer);
+  }
   const matchesUrl = new URL('/api/matches', url);
   matchesUrl.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
   async function latestSeq() {
@@ -296,38 +307,43 @@ async function benchmark(
   }
 
   const initial = await latestSeq();
-  const clockUrl = new URL('/api/clock', matchesUrl);
-  const rounds: ClockSample[][] = [];
-  let invalidSyncSamples = 0;
-  async function sampleRound() {
-    if (publicationTimes) return;
+  const clocks = endpoints.map(endpoint => {
+    const clockUrl = new URL('/api/clock', endpoint);
+    clockUrl.protocol = endpoint.protocol === 'wss:' ? 'https:' : 'http:';
+    return { clockUrl, rounds: [] as ClockSample[][], invalid: 0 };
+  });
+  async function sampleClockRound(clock: typeof clocks[number]) {
     const samples: ClockSample[] = [];
     for (let index = 0; index < 4; index++) {
       try {
         const sent = clockTime();
-        const response = await fetch(clockUrl, { cache: 'no-store', signal: AbortSignal.timeout(Math.min(2500, connectTimeout)) });
+        const response = await fetch(clock.clockUrl, { cache: 'no-store', signal: AbortSignal.timeout(Math.min(2500, connectTimeout)) });
         const body = await response.text();
         const received = clockTime();
         const sample = response.ok ? sampleClock(sent, received, JSON.parse(body)) : undefined;
         if (sample) samples.push(sample);
-        else invalidSyncSamples++;
+        else clock.invalid++;
       } catch {
-        invalidSyncSamples++;
+        clock.invalid++;
       }
     }
-    rounds.push(samples);
+    clock.rounds.push(samples);
+  }
+  async function sampleRound() {
+    if (!publicationTimes) await Promise.all(clocks.map(sampleClockRound));
   }
   await sampleRound();
   const backlogBefore = await aiSnapshot?.();
   const workloadStarted = performance.now();
-  const fans: Fan[] = Array.from({ length: clientCount }, () => ({
+  const fans: Fan[] = Array.from({ length: clientCount }, (_, index) => ({
+    backend: index % endpoints.length,
     cursor: initial, receipts: new Map(), generation: 0, replayThrough: initial,
     disconnectedAtSeq: initial, reconnectStart: 0, duplicate: [], disorder: [], chatIds: new Set(), chatDuplicates: 0,
     commentarySeqs: new Set(),
   }));
 
   async function connect(fan: Fan) {
-    const target = new URL(url);
+    const target = new URL(endpoints[fan.backend]!);
     target.searchParams.set('since', String(fan.cursor));
     target.searchParams.set('ready', '1');
     const socket = new WebSocket(target, { handshakeTimeout: connectTimeout });
@@ -376,7 +392,7 @@ async function benchmark(
         }
         if (ball.seq !== fan.cursor + 1) fan.disorder.push(ball.seq);
         fan.cursor = Math.max(fan.cursor, ball.seq);
-        fan.receipts.set(ball.seq, { at, generation: fan.generation, delivery: {
+        fan.receipts.set(ball.seq, { at, generation: fan.generation, backend: fan.backend, delivery: {
           transactionStartedAt: Date.parse(ball.createdAt), timing: ball.deliveryTiming,
         } });
       } catch {
@@ -434,6 +450,7 @@ async function benchmark(
       const through = await latestSeq();
       await Promise.all(returning.map(async fan => {
         fan.generation++;
+        if (endpoints.length > 1) fan.backend = 1 - fan.backend;
         fan.replayThrough = through;
         fan.reconnectStart = performance.now();
         fan.readyAt = undefined;
@@ -523,9 +540,11 @@ async function benchmark(
   }
 
   await sampleRound();
-  const sync = publicationTimes
+  const offsets = clocks.map(clock => publicationTimes
     ? { clockId: serverClockId, lower: 0, upper: 0, offset: 0, uncertainty: 0, rtt: 0 }
-    : synchronizeClock(rounds);
+    : synchronizeClock(clock.rounds));
+  const originClocks = new Map(offsets.flatMap(sync => sync ? [[sync.clockId, sync] as const] : []));
+  const receiptPaths = endpoints.map(() => ({ local: 0, remote: 0 }));
   const latencies: NonNullable<ReturnType<typeof deliveryLatency>>[] = [];
   const estimatedDeliveries: { seq: number; latency: number }[] = [];
   const observed = new Map<number, ObservedDelivery>();
@@ -554,12 +573,15 @@ async function benchmark(
         missingTiming++;
         continue;
       }
-      const estimate = sync?.clockId === timing.clockId && timing.committedAt <= timing.publishedAt
+      const sync = originClocks.get(timing.clockId);
+      const estimate = sync && timing.committedAt <= timing.publishedAt
         ? deliveryLatency(performance.timeOrigin + receipt.at, timing.publishedAt, sync) : undefined;
       if (!estimate) invalidTiming++;
       else {
         latencies.push(estimate);
         estimatedDeliveries.push({ seq, latency: estimate.estimate });
+        if (timing.clockId === offsets[receipt.backend]?.clockId) receiptPaths[receipt.backend]!.local++;
+        else receiptPaths[receipt.backend]!.remote++;
       }
     }
     if (arrivals.length > 0) spread.push(Math.max(...arrivals) - Math.min(...arrivals));
@@ -581,30 +603,51 @@ async function benchmark(
   const outOfOrder = fans.reduce((total, fan) => total + fan.disorder.filter(seq => seq <= end).length, 0);
   const verdict = latencyVerdict(latencies, expectedLive, threshold);
   const intervals = { transactionStartMs: [] as number[], commitMs: [] as number[], publicationMs: [] as number[] };
-  const lateCommits: { seq: number; intervalMs: number }[] = [];
+  const commitBounds: { seq: number; lower: number; upper: number }[] = [];
+  const publicationBounds: number[] = [];
   let slowestDelivery: ({ seq: number; intervalMs: number } & DeliveryTiming) | undefined;
   for (let seq = first + 1; seq <= end; seq++) {
-    const timing = observedIntervals(observed.get(seq - 1), observed.get(seq));
+    const prev = observed.get(seq - 1);
+    const next = observed.get(seq);
+    const timing = observedIntervals(prev, next);
+    const a = prev?.timing;
+    const b = next?.timing;
+    let commit = timing.commitMs === undefined ? undefined : { lower: timing.commitMs, upper: timing.commitMs, estimate: timing.commitMs };
+    let publication = timing.publicationMs === undefined ? undefined
+      : { lower: timing.publicationMs, upper: timing.publicationMs, estimate: timing.publicationMs };
+    if (a && b && a.clockId !== b.clockId && a.committedAt <= a.publishedAt && b.committedAt <= b.publishedAt) {
+      const prevSync = originClocks.get(a.clockId);
+      const nextSync = originClocks.get(b.clockId);
+      if (prevSync && nextSync) {
+        commit = crossClockInterval(a.committedAt, b.committedAt, prevSync, nextSync);
+        publication = crossClockInterval(a.publishedAt, b.publishedAt, prevSync, nextSync);
+      }
+    }
     for (const key of ['transactionStartMs', 'commitMs', 'publicationMs'] as const) {
-      const interval = timing[key];
+      const interval = { ...timing, commitMs: commit?.estimate, publicationMs: publication?.estimate }[key];
       if (interval !== undefined) intervals[key].push(interval);
     }
-    if (timing.commitMs !== undefined) {
-      if (timing.commitMs > 3000) lateCommits.push({ seq, intervalMs: timing.commitMs });
-      if (!slowestDelivery || timing.commitMs > slowestDelivery.intervalMs) {
-        slowestDelivery = { seq, intervalMs: timing.commitMs, ...transactionTiming.get(seq) };
+    if (publication) publicationBounds.push(publication.upper);
+    if (commit) {
+      commitBounds.push({ seq, lower: commit.lower, upper: commit.upper });
+      if (!slowestDelivery || commit.estimate > slowestDelivery.intervalMs) {
+        slowestDelivery = { seq, intervalMs: commit.estimate, ...transactionTiming.get(seq) };
       }
     }
   }
-  const cadenceVerdict = lateCommits.length ? 'failed'
-    : intervals.commitMs.length === liveBallCount - 1 ? 'passed' : 'inconclusive';
+  const cadenceVerdict = latencyVerdict(commitBounds, liveBallCount - 1, 3000);
+  const clockReport = clocks.map((clock, index) => ({
+    clockId: offsets[index]?.clockId, offsetServerMinusClientMs: offsets[index]?.offset ?? null,
+    roundTripMs: offsets[index]?.rtt ?? null, uncertaintyMs: offsets[index]?.uncertainty ?? null,
+    validSamplesByRound: clock.rounds.map(round => round.length), invalidSyncSamples: clock.invalid,
+  }));
   console.log(JSON.stringify({
     connected, observedLiveBalls: spread.length, expectedDeliveries: clientCount * liveBallCount,
     actualDeliveries: clientCount * liveBallCount - missing, missing, duplicates, outOfOrder,
     expectedLive, actualLive, missingLive: expectedLive - actualLive, liveLatencySamples: latencies.length,
     latencyReference: 'server post-commit publication to client receipt',
-    clockSynchronization: { offsetServerMinusClientMs: sync?.offset ?? null, roundTripMs: sync?.rtt ?? null,
-      uncertaintyMs: sync?.uncertainty ?? null, validSamplesByRound: rounds.map(round => round.length), invalidSyncSamples },
+    clockSynchronization: clockReport[0],
+    ...(endpoints.length > 1 && { peerClockSynchronization: clockReport[1], receiptPaths }),
     deliveryMs: summary(latencies.map(sample => sample.estimate)),
     deliveryBoundsMs: { lower: summary(latencies.map(sample => sample.lower)), upper: summary(latencies.map(sample => sample.upper)) },
     negativeEstimatesWithinUncertainty: latencies.filter(sample => sample.estimate < 0).length,
@@ -618,7 +661,10 @@ async function benchmark(
       transactionStartMs: { samples: intervals.transactionStartMs.length, ...summary(intervals.transactionStartMs) },
       commitAcknowledgmentMs: { samples: intervals.commitMs.length, ...summary(intervals.commitMs) },
       publicationMs: { samples: intervals.publicationMs.length, ...summary(intervals.publicationMs) },
-      intervalsOver3000Ms: lateCommits },
+      maxCommitUpperMs: summary(commitBounds.map(sample => sample.upper)).max,
+      maxPublicationUpperMs: summary(publicationBounds).max,
+      intervalsOver3000Ms: commitBounds.filter(sample => sample.lower > 3000),
+      intervalsPossiblyOver3000Ms: commitBounds.filter(sample => sample.lower <= 3000 && sample.upper > 3000) },
     slowestDelivery, schedulerDelayMs: summary(schedulerDelay),
     predictionResults, chatResults, aiResults, failure,
   }, null, 2));
@@ -627,6 +673,9 @@ async function benchmark(
     throw new Error('WebSocket load assertions failed');
   }
   if (verdict !== 'passed' || cadenceVerdict !== 'passed') throw new Error('Latency or committed cadence requirement was not established');
+  if (endpoints.length > 1 && (originClocks.size !== endpoints.length || !receiptPaths.some(path => path.remote))) {
+    throw new Error('Cross-instance delivery was not established');
+  }
 }
 
 const publications = new Map<number, number>();

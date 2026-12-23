@@ -19,6 +19,7 @@
     "test:web": "npm run build -w @krikbuzz/shared && npm run test -w @krikbuzz/web",
     "test:e2e": "npm run build -w @krikbuzz/shared && npm run prisma:generate -w @krikbuzz/api && npm run test:e2e -w @krikbuzz/web",
     "test:production": "node apps/web/test/production-smoke.ts",
+    "test:redis": "node apps/api/test/redis/multi-instance.ts",
     "test:load:ws": "npm run build -w @krikbuzz/shared && npm run prisma:generate -w @krikbuzz/api && node apps/api/test/load/websocket-load.ts",
     "typecheck": "npm run build -w @krikbuzz/shared && npm run typecheck -w @krikbuzz/api && npm run typecheck -w @krikbuzz/web",
     "lint": "eslint .",

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { deliveryLatency, latencyVerdict, observedIntervals, sampleClock, synchronizeClock } from './load/clock.ts';
+import { crossClockInterval, deliveryLatency, latencyVerdict, observedIntervals, sampleClock, synchronizeClock } from './load/clock.ts';
 
 test('corrects a server clock ahead of the client with asymmetric network delays', () => {
   const slow = sampleClock(900, 1015, { clockId: 'a', receivedAt: 1460, sentAt: 1465 })!;
@@ -39,4 +39,10 @@ test('reports a late commit independently of transaction start and publication c
     .toEqual({ transactionStartMs: 2300, commitMs: undefined, publicationMs: undefined });
   expect(observedIntervals(first, { transactionStartedAt: 3300 }))
     .toEqual({ transactionStartMs: 2300, commitMs: undefined, publicationMs: undefined });
+});
+
+test('accounts for both process clocks when successive commits come from different backends', () => {
+  const bounds = crossClockInterval(1000, 3600, { lower: 497, upper: 503 }, { lower: 95, upper: 105 })!;
+  expect(bounds).toEqual({ lower: 2992, upper: 3008, estimate: 3000 });
+  expect(latencyVerdict([bounds], 1, 3000)).toBe('inconclusive');
 });

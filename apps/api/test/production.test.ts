@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import request from 'supertest';
 import { expect, test, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
-import { readDatabaseUrl, readJwtSecret } from '../src/config/env.ts';
+import { readDatabaseUrl, readEnv, readJwtSecret } from '../src/config/env.ts';
 import { createAuthAbuseProtection } from '../src/middleware/auth-abuse.ts';
 import type { AuthService } from '../src/services/auth.ts';
 
@@ -70,4 +70,24 @@ test('rejects a production placeholder signing secret and safely reports a malfo
     vi.stubEnv('DATABASE_URL', 'invalid-private-database-string');
     expect(() => readDatabaseUrl()).toThrow(/^DATABASE_URL must be a valid PostgreSQL connection URL\.$/);
   } finally { vi.unstubAllEnvs(); }
+});
+
+test('validates an optional Redis URL without putting its secret in errors', () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  try {
+    vi.stubEnv('REDIS_URL', '');
+    expect(readEnv().REDIS_URL).toBeUndefined();
+    vi.stubEnv('REDIS_URL', 'rediss://:fixture@redis.example.test:6380/0');
+    expect(readEnv().REDIS_URL).toMatch(/^rediss:/);
+    vi.stubEnv('REDIS_URL', 'https://:fixture@redis.example.test');
+    expect(readEnv).toThrow(/^Invalid environment settings: REDIS_URL$/);
+  } finally { vi.unstubAllEnvs(); }
+});
+
+test('keeps liveness available while realtime distribution reports degradation', async () => {
+  const client = request(createApp(undefined, undefined, undefined, undefined, {
+    realtimeStatus: () => ({ transport: 'redis', status: 'degraded' }),
+  }));
+  await client.get('/api/health').expect(200, { status: 'ok' });
+  await client.get('/api/realtime').expect(503, { transport: 'redis', status: 'degraded' });
 });

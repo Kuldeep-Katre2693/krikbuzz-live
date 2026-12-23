@@ -11,12 +11,17 @@ import type { ChatService } from './services/chat.ts';
 import type { MatchService } from './services/matches.ts';
 
 export function createApp(auth?: AuthService, matches?: MatchService, chat?: ChatService, matchAi?: Router, {
-  webDist, trustProxyHops = 0, protectAuth = false,
-}: { webDist?: string; trustProxyHops?: number; protectAuth?: boolean } = {}) {
+  webDist, trustProxyHops = 0, protectAuth = false, realtimeStatus,
+}: { webDist?: string; trustProxyHops?: number; protectAuth?: boolean;
+  realtimeStatus?: () => { transport: 'local' | 'redis'; status: 'ready' | 'degraded' } } = {}) {
   const app = express();
   app.set('trust proxy', trustProxyHops || false);
   app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } } }));
   app.use(healthRouter);
+  if (realtimeStatus) app.get('/api/realtime', (_request, response) => {
+    const state = realtimeStatus();
+    response.set('Cache-Control', 'no-store').status(state.status === 'ready' ? 200 : 503).json(state);
+  });
   if (auth) app.use('/api/auth', authRouter(auth, protectAuth));
   if (auth && chat) app.use('/api/matches', chatRouter(auth, chat));
   if (matchAi) app.use('/api/matches', matchAi);

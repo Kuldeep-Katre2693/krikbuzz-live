@@ -287,6 +287,26 @@ describe.skipIf(!databaseUrl)('WebSocket integration with PostgreSQL', () => {
     }
   }, 40_000);
 
+  test('reconciles a committed tail with no later notification and ignores its delayed publication', async () => {
+    const cursor = await latest();
+    const fan = await connect(cursor);
+    const prime = await simulate();
+    expect(await fan.receive(1)).toEqual([prime.seq]);
+    server.overridePublish(() => {});
+    const missing = await simulate();
+    await server.hub.reconcile(false);
+    expect(fan.messages).toHaveLength(1);
+    const closed = once(fan.socket, 'close', { signal: AbortSignal.timeout(8000) });
+    await server.hub.reconcile(false);
+    expect(await fan.receive(2)).toEqual([prime.seq, missing.seq]);
+    expect((await closed)[0]).toBe(1012);
+    const reconnected = await connect(missing.seq);
+    server.hub.publish(missing);
+    server.overridePublish(server.hub.publish);
+    const after = await simulate();
+    expect(await reconnected.receive(1)).toEqual([after.seq]);
+  });
+
   test('publishes automatic simulation through the same committed path', async () => {
     const cursor = await latest();
     const fan = await connect(cursor);

@@ -6,11 +6,26 @@ export const defaultSimulatorIntervalMs = 2300;
 export const defaultAiModel = 'openai/gpt-oss-20b';
 
 const dailyFeatureLimit = z.coerce.number().int().min(0).max(250_000).optional();
+const redisUrl = z.string().trim().transform(input => input || undefined).refine(input => {
+  if (!input) return true;
+  try {
+    const url = new URL(input);
+    decodeURIComponent(url.username);
+    decodeURIComponent(url.password);
+    return ['redis:', 'rediss:'].includes(url.protocol) && Boolean(url.hostname)
+      && !url.search && !url.hash && /^(?:\/\d*)?$/.test(url.pathname)
+      && Number.isSafeInteger(Number(url.pathname.slice(1)));
+  } catch {
+    return false;
+  }
+}).optional();
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   DATABASE_POOL_MAX: z.coerce.number().int().min(2).max(20).default(6),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(3).default(0),
+  REDIS_URL: redisUrl,
+  REDIS_CHANNEL_NAMESPACE: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).default('demo'),
   SIMULATOR_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(1).max(3000).default(defaultSimulatorIntervalMs),
   GROQ_API_KEY: z.string().trim().optional(),

@@ -19,8 +19,10 @@ interface Subscription {
 interface MatchFeed {
   clients: Set<Subscription>;
   dispatched: number;
+  target: number;
   newest?: BallEvent;
   newestCommittedAt?: number;
+  observedGap?: number;
   dispatching: boolean;
   windowSeq?: number;
   leaderboardSeq?: number;
@@ -124,17 +126,19 @@ export function attachBallHub(
   async function dispatch(matchId: string, feed: MatchFeed) {
     feed.dispatching = true;
     try {
-      while (feed.newest && feed.newest.seq > feed.dispatched && feed.clients.size > 0 && !closing) {
-        if (feed.newest.seq === feed.dispatched + 1) {
+      while (feed.target > feed.dispatched && feed.clients.size > 0 && !closing) {
+        if (feed.newest?.seq === feed.dispatched + 1) {
           fanOut(feed, feed.newest, feed.newestCommittedAt);
           continue;
         }
-        const balls = await history.ballBatch(matchId, feed.dispatched, feed.newest.seq - 1, batchSize);
+        const through = feed.newest && feed.newest.seq > feed.dispatched ? feed.newest.seq - 1 : feed.target;
+        const balls = await history.ballBatch(matchId, feed.dispatched, through, batchSize);
         if (closing || feed.clients.size === 0) return;
         if (balls.length === 0) throw new Error('Missing committed delivery');
         for (const ball of balls) {
           if (ball.seq !== feed.dispatched + 1) throw new Error('Non-contiguous publication');
-          fanOut(feed, ball);
+          if (feed.newest?.seq === ball.seq) fanOut(feed, feed.newest, feed.newestCommittedAt);
+          else fanOut(feed, ball);
         }
       }
     } catch {
@@ -149,6 +153,7 @@ export function attachBallHub(
     if (closing || !feed || ball.seq <= feed.dispatched || ball.seq <= (feed.newest?.seq ?? 0)) return;
     feed.newest = ball;
     feed.newestCommittedAt = committedAt;
+    feed.target = Math.max(feed.target, ball.seq);
     if (!feed.dispatching) void dispatch(ball.matchId, feed);
   }
 
@@ -213,7 +218,7 @@ export function attachBallHub(
       wss.handleUpgrade(request, socket, head, ws => {
         let feed = feeds.get(matchId);
         if (!feed) {
-          feed = { clients: new Set(), dispatched: latest, dispatching: false };
+          feed = { clients: new Set(), dispatched: latest, target: latest, dispatching: false };
           feeds.set(matchId, feed);
         }
         const client: Subscription = { socket: ws, cursor: since, target: since, replaying: true, alive: true, acknowledgeReplay };
@@ -260,9 +265,35 @@ export function attachBallHub(
   heartbeat.unref();
 
   let shutdown: Promise<void> | undefined;
+  let lastRefresh = -Infinity;
+  function refreshClients() {
+    if (closing || performance.now() - lastRefresh < 1000) return;
+    lastRefresh = performance.now();
+    // Existing browser reconnect reloads durable chat, AI and prediction snapshots.
+    for (const ws of wss.clients) ws.close(1012, 'Realtime transport recovered');
+  }
   return {
     publish,
     publishPredictions,
+    async reconcile(degraded: boolean) {
+      for (const [matchId, feed] of feeds) {
+        const latest = await history.latestSeq(matchId);
+        if (closing || feeds.get(matchId) !== feed || latest === null) continue;
+        if (latest <= feed.target) {
+          feed.observedGap = undefined;
+          continue;
+        }
+        // Give an in-flight Redis notification one polling interval to arrive.
+        // While Redis is down, catch up immediately on the next poll.
+        if (degraded || (feed.observedGap !== undefined && feed.observedGap > feed.target)) {
+          feed.target = latest;
+          if (!feed.dispatching) await dispatch(matchId, feed);
+          if (!degraded) refreshClients();
+        }
+        feed.observedGap = latest;
+      }
+    },
+    refreshClients,
     publishChat(event: ChatEvent) {
       const feed = feeds.get(event.matchId);
       if (!closing && feed) sendNonBallEvent(feed, event);

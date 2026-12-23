@@ -200,6 +200,8 @@ node -e 'const s=new WebSocket(''ws://localhost:3000/ws?matchId=demo&since=0'');
 
 ### Load verification
 
+See [realtime scaling](docs/SCALING.md) for the optional two-server Redis setup and failover test.
+
 The default run connects 50 clients to an automatically running API, observes 20 consecutive balls, and reconnects 10 clients. The script exits nonzero if delivery or replay checks fail, or if it cannot establish the latency and committed cadence requirements. No admin credentials are required.
 
 ```powershell

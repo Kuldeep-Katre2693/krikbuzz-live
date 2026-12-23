@@ -58,3 +58,10 @@ export function observedIntervals(previous?: ObservedDelivery, current?: Observe
   }
   return { transactionStartMs, commitMs: interval(a.committedAt, b.committedAt), publicationMs: interval(a.publishedAt, b.publishedAt) };
 }
+
+export function crossClockInterval(previous: number, current: number, previousOffset: ClockBounds, currentOffset: ClockBounds) {
+  const lower = current - previous + previousOffset.lower - currentOffset.upper;
+  const upper = current - previous + previousOffset.upper - currentOffset.lower;
+  if (!Number.isFinite(lower) || !Number.isFinite(upper) || upper < lower || upper < 0) return;
+  return { lower, upper, estimate: (lower + upper) / 2 };
+}

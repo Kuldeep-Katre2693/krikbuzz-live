@@ -11,7 +11,8 @@ import { createAiQuotaStore } from './ai/quota-store.ts';
 import { createApp } from './app.ts';
 import { defaultAiModel, readDatabaseUrl, readEnv, readJwtSecret } from './config/env.ts';
 import { createPrismaClient } from './lib/prisma.ts';
-import { clockTime } from './lib/server-clock.ts';
+import { clockTime, serverClockId } from './lib/server-clock.ts';
+import { createEventBus } from './realtime/bus.ts';
 import { attachBallHub } from './realtime/hub.ts';
 import { createMatchAiRouter } from './routes/match-ai.ts';
 import { createAuthService } from './services/auth.ts';
@@ -23,6 +24,7 @@ import { prismaUsers } from './services/users.ts';
 
 const {
   NODE_ENV, PORT, DATABASE_POOL_MAX, TRUST_PROXY_HOPS, SIMULATOR_ENABLED, SIMULATOR_INTERVAL_MS,
+  REDIS_URL, REDIS_CHANNEL_NAMESPACE,
   GROQ_API_KEY, AI_MODEL, AI_MODERATION_MODEL, AI_REQUEST_TIMEOUT_MS,
   AI_WORKER_ENABLED, AI_REQUESTS_PER_MINUTE, AI_REQUESTS_PER_DAY, AI_CONCURRENCY, aiFeatureLimits,
 } = readEnv();
@@ -55,10 +57,11 @@ const cadence = {
 };
 function publishBall(ball: BallEvent, updates: MatchCommitUpdates) {
   const started = performance.now();
-  hub.publish(ball, updates.committedAt);
-  hub.publishPredictions(ball.matchId, updates);
-  cadence.balls++;
   const committedAt = updates.committedAt ?? clockTime();
+  bus.publish({ type: 'committed-ball', ball: { ...ball,
+    deliveryTiming: { clockId: serverClockId, committedAt, publishedAt: clockTime() },
+  }, window: updates.window, leaderboardChanged: updates.leaderboardChanged });
+  cadence.balls++;
   if (lastBallAt) cadence.maxCommitIntervalMs = Math.max(cadence.maxCommitIntervalMs, committedAt - lastBallAt);
   lastBallAt = committedAt;
   cadence.maxTransactionMs = Math.max(cadence.maxTransactionMs, updates.transactionMs ?? 0);
@@ -70,21 +73,38 @@ const matches = createMatchService(prisma, undefined, publishBall);
 const provider = budget.wrap(createGroqProvider({ apiKey: GROQ_API_KEY, timeoutMs: AI_REQUEST_TIMEOUT_MS, observe: budget.observe }));
 const ai = createMatchAi(provider, AI_MODEL || defaultAiModel);
 const chat = createChatService(prisma, createModerator(provider, AI_MODERATION_MODEL || AI_MODEL || defaultAiModel),
-  event => hub.publishChat(event));
+  event => bus.publish(event));
 const auth = createAuthService(prismaUsers(prisma), secret);
 const backgroundAvailable = Boolean(AI_WORKER_ENABLED && GROQ_API_KEY);
 const app = createApp(auth, matches, chat, createMatchAiRouter(prisma, ai, auth, backgroundAvailable), {
-  webDist, trustProxyHops: TRUST_PROXY_HOPS, protectAuth: production,
+  webDist, trustProxyHops: TRUST_PROXY_HOPS, protectAuth: production, realtimeStatus: () => bus.status(),
 });
 const server = createServer({ headersTimeout: 10_000, requestTimeout: 15_000, connectionsCheckingInterval: 5000 }, app);
 const hub = attachBallHub(server, matches, { readLeaderboard: matches.predictions.leaderboard });
+const bus = createEventBus({
+  url: REDIS_URL, namespace: REDIS_CHANNEL_NAMESPACE, recover: hub.refreshClients,
+  receive(event) {
+    if (event.type === 'committed-ball') {
+      hub.publish(event.ball);
+      hub.publishPredictions(event.ball.matchId, event);
+    } else if (event.type === 'chat') hub.publishChat(event);
+    else hub.publishAi(event);
+  },
+});
+let reconciling: Promise<void> | undefined;
+const reconcileTimer = REDIS_URL ? setInterval(() => {
+  reconciling ??= hub.reconcile(bus.status().status === 'degraded')
+    .catch(() => console.warn('Unable to reconcile realtime deliveries from PostgreSQL.'))
+    .finally(() => { reconciling = undefined; });
+}, 2000) : undefined;
+reconcileTimer?.unref();
 // Automatic deliveries have one reserved database connection. Fan requests and
 // background inference bookkeeping use the main pool.
 const simulatorDb = SIMULATOR_ENABLED ? createPrismaClient(databaseUrl, 1) : undefined;
 const simulator = simulatorDb ? startSimulator(createMatchService(simulatorDb, undefined, publishBall), SIMULATOR_INTERVAL_MS, delay => {
   cadence.maxSchedulerDelayMs = Math.max(cadence.maxSchedulerDelayMs, delay);
 }) : undefined;
-const worker = createAiWorker(prisma, ai, { availableIn: feature => budget.availableIn('background', feature), publish: hub.publishAi,
+const worker = createAiWorker(prisma, ai, { availableIn: feature => budget.availableIn('background', feature), publish: bus.publish,
   prioritizeLive: true, idleWaitMs: SIMULATOR_INTERVAL_MS });
 const runningAi = backgroundAvailable ? startAiWorker(worker) : undefined;
 let pruning: Promise<unknown> | undefined;
@@ -109,8 +129,10 @@ server.listen(PORT, '0.0.0.0', () => {
 function shutdown() {
   clearInterval(pruneTimer);
   clearInterval(reportTimer);
+  clearInterval(reconcileTimer);
   const stopped = new Promise<void>(resolve => { server.close(() => resolve()); });
-  void Promise.all([simulator?.stop(), runningAi?.stop(), hub.close(), stopped, pruning, reporting])
+  void Promise.all([simulator?.stop(), runningAi?.stop(), hub.close(), stopped, pruning, reporting, reconciling])
+    .finally(() => bus.close())
     .then(() => Promise.all([prisma.$disconnect(), simulatorDb?.$disconnect()]))
     .catch(() => {
       console.error('Unable to close the database connection.');
