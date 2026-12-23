@@ -66,12 +66,12 @@ async function start(page: Page, options: { holdMatch?: Promise<void>; staleBoar
       if (method === 'GET') return json({ messages: [], nextBefore: null });
       if (replies.chat === 422) return json({ error: 'Fixture moderation details' }, 422);
       if (replies.chat === 429) return json({ error: 'Fixture rate details' }, 429, 7);
-      if (replies.chat === 503) return json({ error: 'Fixture provider details' }, 503, 9);
+      if (replies.chat === 503) return json({ error: 'Fixture provider details' }, 503, 45);
       return json({ message: { id: 'message-1', user, text: route.request().postDataJSON().text, matchId: 'demo', createdAt } }, 201);
     }
     if (path.endsWith('/ask')) {
       if (replies.ask === 429) return json({ error: 'Fixture rate details' }, 429, 8);
-      if (replies.ask === 503) return json({ error: 'Fixture provider details' }, 503);
+      if (replies.ask === 503) return json({ error: 'Fixture provider details' }, 503, 86_090);
       return json({ answer: route.request().postDataJSON().question === 'Who is the top scorer?'
         ? 'Top scorer: Arin Deshmane with 4 runs.' : "I can't answer that from the stored match data." });
     }
@@ -179,7 +179,10 @@ test('shows approved chat once and protects drafts through moderation, rate limi
   app.push({ type: 'chat', matchId: 'demo', message: { id: 'message-1', user, text: 'Come on Nagpur! <b>safe</b>', createdAt } });
   await expect(panel.getByText('Come on Nagpur! <b>safe</b>')).toHaveCount(1);
   await expect(panel.locator('.chat-list b')).toHaveCount(0);
-  for (const [status, expected] of [[422, 'Moderation blocked'], [429, 'Try again in 7 seconds'], [503, 'Moderation is temporarily unavailable']] as const) {
+  for (const [status, expected] of [
+    [422, 'Moderation blocked'], [429, 'Try again in 7 seconds'],
+    [503, 'Moderation is temporarily unavailable. AI capacity may become available in 45 seconds.'],
+  ] as const) {
     app.replies.chat = status;
     await input.fill('Preserve this draft.');
     await input.press('Enter');
@@ -206,7 +209,7 @@ test('answers supported questions, handles unsupported, rate limit and outages, 
   await expect(panel.getByRole('alert')).toContainText('Try again in 8 seconds');
   app.replies.ask = 503;
   await input.press('Enter');
-  await expect(panel.getByRole('alert')).toContainText('temporarily unavailable');
+  await expect(panel.getByRole('alert')).toContainText('AI capacity may become available in 23 hours 55 minutes.');
   app.push({ type: 'innings-summary-unavailable', matchId: 'demo', cycleId: 'cycle-1', cycleNumber: 1, innings: 1 });
   const highlights = page.getByRole('region', { name: 'Innings highlights' });
   await expect(highlights).toContainText('AI highlights temporarily unavailable.');

@@ -201,11 +201,12 @@ describe.skipIf(!databaseUrl)('PostgreSQL fan chat', () => {
   test('fails closed on timeout, upstream failures, and invalid or contradictory model output', async () => {
     const messages = await subscribe();
     complete.mockRejectedValueOnce(new AiProviderError('timeout'))
-      .mockRejectedValueOnce(new AiProviderError('http', 429))
+      .mockRejectedValueOnce(new AiProviderError('http', 429, 86_090_000))
       .mockRejectedValueOnce(new AiProviderError('http', 401))
       .mockResolvedValueOnce({ allowed: 'yes' })
       .mockResolvedValueOnce({ allowed: true, category: 'threat' });
-    await Promise.all(Array.from({ length: 5 }, () => submit('Unmoderated fixture').expect(503)));
+    const results = await Promise.all(Array.from({ length: 5 }, () => submit('Unmoderated fixture').expect(503)));
+    expect(results.map(result => result.headers['retry-after']).filter(Boolean)).toEqual(['86090']);
     expect(await db.chatAttempt.count()).toBe(5);
     expect((await history()).messages).toEqual([]);
     expect(messages).toEqual([]);

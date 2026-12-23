@@ -1,0 +1,1 @@
+ALTER TABLE "AiQuota" ADD COLUMN "featureRequests" JSONB NOT NULL DEFAULT '[]';

@@ -216,7 +216,8 @@ model AiJob {
 }
 
 model AiQuota {
-  id           String     @id
-  requests     DateTime[] @default([])
-  blockedUntil DateTime?
+  id              String     @id
+  requests        DateTime[] @default([])
+  blockedUntil    DateTime?
+  featureRequests Json       @default("[]")
 }

@@ -68,7 +68,7 @@ export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure instanceof ApiError && failure.status === 429) setError(`Question limit reached. ${retryHint(failure)}`);
-      else if (failure instanceof ApiError && failure.status === 503) setError(`Ask the Match is temporarily unavailable. ${retryHint(failure)}`);
+      else if (failure instanceof ApiError && failure.status === 503) setError(`Ask the Match is temporarily unavailable. ${retryHint(failure)}`.trim());
       else if (failure instanceof ApiError && failure.status === 401) setError('Your session expired. Sign in again to ask.');
       else setError('Could not answer your question. Try again.');
     } finally {
@@ -78,7 +78,7 @@ export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase
   }
 
   return <section className="panel" aria-labelledby="ask-title">
-    <PanelHeading id="ask-title" icon={<Sparkles size={20} />} title="Ask the Match" detail="Get answers based on stored match data." />
+    <PanelHeading id="ask-title" icon={<Sparkles size={20} />} title="Ask the Match" detail="Answers use stored match data. AI has a limited daily allowance." />
     <div className="panel-body">
       <div className="chips" aria-label="Suggested questions">
         {(chase ? [...examples, 'How many runs are needed?'] : examples).map(example => <button type="button" key={example}

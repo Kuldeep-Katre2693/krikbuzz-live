@@ -24,5 +24,13 @@ export function postJson(path: string, body: unknown, token?: string, signal?: A
 }
 
 export function retryHint(error: ApiError) {
-  return error.retryAfterSeconds === undefined ? 'Try again shortly.' : `Try again in ${error.retryAfterSeconds} seconds.`;
+  const seconds = error.retryAfterSeconds;
+  if (!seconds || !Number.isSafeInteger(seconds)) return error.status === 503 ? '' : 'Try again shortly.';
+  const units = (value: number, unit: string) => `${value} ${unit}${value === 1 ? '' : 's'}`;
+  const minutes = Math.ceil(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  const duration = seconds < 60 ? units(seconds, 'second')
+    : [hours ? units(hours, 'hour') : '', remainingMinutes ? units(remainingMinutes, 'minute') : ''].filter(Boolean).join(' ');
+  return error.status === 503 ? `AI capacity may become available in ${duration}.` : `Try again in ${duration}.`;
 }

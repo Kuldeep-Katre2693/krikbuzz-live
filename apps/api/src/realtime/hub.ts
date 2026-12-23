@@ -3,6 +3,7 @@ import type { Duplex } from 'node:stream';
 import type { BallEvent, ChatEvent, Leaderboard, MatchAiEvent, PredictionEvent, PredictionWindow } from '@krikbuzz/shared';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { MatchService } from '../services/matches.ts';
+import { clockTime, serverClockId } from '../lib/server-clock.ts';
 
 const batchSize = 128;
 
@@ -19,6 +20,7 @@ interface MatchFeed {
   clients: Set<Subscription>;
   dispatched: number;
   newest?: BallEvent;
+  newestCommittedAt?: number;
   dispatching: boolean;
   windowSeq?: number;
   leaderboardSeq?: number;
@@ -100,8 +102,10 @@ export function attachBallHub(
     }
   }
 
-  function fanOut(feed: MatchFeed, ball: BallEvent) {
-    const payload = JSON.stringify(ball);
+  function fanOut(feed: MatchFeed, ball: BallEvent, committedAt?: number) {
+    const payload = JSON.stringify(committedAt === undefined ? ball : {
+      ...ball, deliveryTiming: { clockId: serverClockId, committedAt, publishedAt: clockTime() },
+    });
     const bytes = Buffer.byteLength(payload);
     for (const client of feed.clients) {
       if (ball.seq <= client.cursor || client.socket.readyState !== WebSocket.OPEN) continue;
@@ -122,7 +126,7 @@ export function attachBallHub(
     try {
       while (feed.newest && feed.newest.seq > feed.dispatched && feed.clients.size > 0 && !closing) {
         if (feed.newest.seq === feed.dispatched + 1) {
-          fanOut(feed, feed.newest);
+          fanOut(feed, feed.newest, feed.newestCommittedAt);
           continue;
         }
         const balls = await history.ballBatch(matchId, feed.dispatched, feed.newest.seq - 1, batchSize);
@@ -140,10 +144,11 @@ export function attachBallHub(
     }
   }
 
-  function publish(ball: BallEvent) {
+  function publish(ball: BallEvent, committedAt?: number) {
     const feed = feeds.get(ball.matchId);
     if (closing || !feed || ball.seq <= feed.dispatched || ball.seq <= (feed.newest?.seq ?? 0)) return;
     feed.newest = ball;
+    feed.newestCommittedAt = committedAt;
     if (!feed.dispatching) void dispatch(ball.matchId, feed);
   }
 

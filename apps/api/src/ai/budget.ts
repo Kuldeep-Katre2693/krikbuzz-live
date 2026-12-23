@@ -2,11 +2,17 @@ import { type GroqObservation } from './groq-provider.ts';
 import { AiProviderError, type AiProvider } from './provider.ts';
 
 export type AiPriority = 'interactive' | 'background';
-export interface AiRequestLimits { minute: number; day: number }
-type Waits = Record<AiPriority, number>;
+export const featureBySchema = {
+  ball_commentary: 'commentary', innings_highlights: 'summary', match_intent: 'ask', chat_moderation: 'moderation',
+} as const;
+export type AiFeature = typeof featureBySchema[keyof typeof featureBySchema];
+export type AiFeatureLimits = Record<AiFeature, number>;
+export const aiFeatures = Object.values(featureBySchema);
+export interface AiRequestLimits { minute: number; day: number; features?: AiFeatureLimits }
+type Waits = Record<AiPriority, number> & { features?: Partial<AiFeatureLimits> };
 export interface AiBudgetStore {
   restore(): Promise<Waits>;
-  reserve(priority: AiPriority): Promise<{ admitted: boolean; waits: Waits }>;
+  reserve(priority: AiPriority, feature?: AiFeature): Promise<{ admitted: boolean; waits: Waits }>;
   defer(waitMs: number): Promise<void>;
 }
 
@@ -16,20 +22,26 @@ export const aiBudgetDayMs = 24 * 60 * minuteMs;
 export function aiRequestWait(timestamps: number[], priority: AiPriority, limits: AiRequestLimits, now: number) {
   const allowed = (limit: number) => priority === 'background' ? Math.floor(limit * 0.8) : limit;
   const minute = allowed(limits.minute);
-  const day = allowed(limits.day);
+  const day = limits.features ? limits.day : allowed(limits.day);
   // If an operator sets either ceiling to one, the single request is for fans.
   if (!minute || !day) return aiBudgetDayMs;
   return Math.max(0, (timestamps.at(-minute) ?? -Infinity) + minuteMs - now,
     (timestamps.at(-day) ?? -Infinity) + aiBudgetDayMs - now);
 }
 
+export function aiFeatureWait(timestamps: number[], limit: number, now: number) {
+  return limit === 0 ? aiBudgetDayMs : Math.max(0, (timestamps.at(-limit) ?? -Infinity) + aiBudgetDayMs - now);
+}
+
 export function createAiBudget(options: AiRequestLimits & { concurrency: number }, clock = Date.now, store?: AiBudgetStore) {
   const timestamps: number[] = [];
+  const featureTimestamps: Record<AiFeature, number[]> = { commentary: [], summary: [], ask: [], moderation: [] };
   let inFlight = 0;
   let backgroundInFlight = 0;
   let blockedUntil = 0;
   let providerBlockedUntil = 0;
   const nextRequest = { interactive: 0, background: 0 };
+  const nextFeature = { commentary: 0, summary: 0, ask: 0, moderation: 0 };
   const counts = { requests: 0, successes: 0, errors: 0, throttled: 0, deferred: 0, inputTokens: 0, outputTokens: 0 };
   let limits: GroqObservation['limits'] | undefined;
 
@@ -37,13 +49,18 @@ export function createAiBudget(options: AiRequestLimits & { concurrency: number 
     const now = clock();
     nextRequest.interactive = Math.max(nextRequest.interactive, now + waits.interactive);
     nextRequest.background = Math.max(nextRequest.background, now + waits.background);
+    for (const feature of aiFeatures) {
+      nextFeature[feature] = Math.max(nextFeature[feature], now + (waits.features?.[feature] ?? 0));
+    }
   }
 
-  function availableIn(priority: AiPriority) {
+  function availableIn(priority: AiPriority, feature?: AiFeature) {
     const now = clock();
     const busy = inFlight >= options.concurrency || (priority === 'background' && backgroundInFlight >= options.concurrency - 1);
+    const featureWait = options.features && feature
+      ? store ? nextFeature[feature] - now : aiFeatureWait(featureTimestamps[feature], options.features[feature], now) : 0;
     return Math.max(0, blockedUntil - now, busy ? 250 : 0,
-      store ? nextRequest[priority] - now : aiRequestWait(timestamps, priority, options, now));
+      featureWait, store ? nextRequest[priority] - now : aiRequestWait(timestamps, priority, options, now));
   }
 
   function defer(waitMs: number) {
@@ -72,7 +89,10 @@ export function createAiBudget(options: AiRequestLimits & { concurrency: number 
       return {
         async completeJson(request) {
           const priority = request.priority ?? 'interactive';
-          const wait = availableIn(priority);
+          const feature = Object.hasOwn(featureBySchema, request.schemaName)
+            ? featureBySchema[request.schemaName as keyof typeof featureBySchema] : undefined;
+          if (options.features && !feature) throw new AiProviderError('configuration');
+          const wait = availableIn(priority, feature);
           if (wait > 0) throw unavailable(wait);
           inFlight++;
           if (priority === 'background') backgroundInFlight++;
@@ -81,16 +101,22 @@ export function createAiBudget(options: AiRequestLimits & { concurrency: number 
             if (store) {
               // Commit the reservation before sending anything upstream. A crash may
               // cost one unused reservation, but cannot make that request free again.
-              const reservation = await store.reserve(priority).catch(() => {
+              const reservation = await store.reserve(priority, feature).catch(() => {
                 blockedUntil = Math.max(blockedUntil, clock() + 5000);
                 throw unavailable(5000);
               });
               remember(reservation.waits);
-              if (!reservation.admitted) throw unavailable(Math.max(1, reservation.waits[priority]));
+              if (!reservation.admitted) throw unavailable(Math.max(1, reservation.waits[priority],
+                feature ? reservation.waits.features?.[feature] ?? 0 : 0));
             } else {
               const now = clock();
               while (timestamps[0] !== undefined && timestamps[0] <= now - aiBudgetDayMs) timestamps.shift();
               timestamps.push(now);
+              if (options.features && feature) {
+                const entries = featureTimestamps[feature];
+                while (entries[0] !== undefined && entries[0] <= now - aiBudgetDayMs) entries.shift();
+                entries.push(now);
+              }
             }
             counts.requests++;
             try {

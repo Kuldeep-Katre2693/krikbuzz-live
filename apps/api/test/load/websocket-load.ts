@@ -16,6 +16,7 @@ import { createModerator } from '../../src/ai/moderation.ts';
 import { createApp } from '../../src/app.ts';
 import { defaultSimulatorIntervalMs } from '../../src/config/env.ts';
 import { createPrismaClient } from '../../src/lib/prisma.ts';
+import { clockTime, serverClockId } from '../../src/lib/server-clock.ts';
 import { attachBallHub } from '../../src/realtime/hub.ts';
 import { createMatchAiRouter } from '../../src/routes/match-ai.ts';
 import { createAuthService } from '../../src/services/auth.ts';
@@ -26,6 +27,8 @@ import { hashPassword } from '../../src/services/passwords.ts';
 import { startSimulator } from '../../src/services/simulator.ts';
 import { prismaUsers } from '../../src/services/users.ts';
 import { fixtureAiProvider } from '../fixtures/match-ai.ts';
+import { deliveryLatency, latencyVerdict, observedIntervals, sampleClock, synchronizeClock,
+  type ClockSample, type ObservedDelivery } from './clock.ts';
 
 const { values } = parseArgs({
   options: {
@@ -69,7 +72,7 @@ if (askFanCount && (!values.embedded || values.match !== 'demo')) throw new Erro
 
 interface Receipt {
   at: number;
-  latency: number;
+  delivery: ObservedDelivery;
   generation: number;
 }
 
@@ -81,6 +84,7 @@ interface Fan {
   replayThrough: number;
   disconnectedAtSeq: number;
   reconnectStart: number;
+  readyAt?: number;
   duplicate: number[];
   disorder: number[];
   failure?: string;
@@ -155,7 +159,7 @@ async function startEmbedded(
       transactionMs: updates.transactionMs, transactionStartMs: updates.transactionStartMs, allocationMs: updates.allocationMs,
     });
     if (updates.settlementMs !== undefined) settlementTimes.set(ball.seq, updates.settlementMs);
-    hub.publish(ball);
+    hub.publish(ball, updates.committedAt);
     hub.publishPredictions(ball.matchId, updates);
   }
   const matches = createMatchService(prisma, undefined, publishBall);
@@ -292,6 +296,28 @@ async function benchmark(
   }
 
   const initial = await latestSeq();
+  const clockUrl = new URL('/api/clock', matchesUrl);
+  const rounds: ClockSample[][] = [];
+  let invalidSyncSamples = 0;
+  async function sampleRound() {
+    if (publicationTimes) return;
+    const samples: ClockSample[] = [];
+    for (let index = 0; index < 4; index++) {
+      try {
+        const sent = clockTime();
+        const response = await fetch(clockUrl, { cache: 'no-store', signal: AbortSignal.timeout(Math.min(2500, connectTimeout)) });
+        const body = await response.text();
+        const received = clockTime();
+        const sample = response.ok ? sampleClock(sent, received, JSON.parse(body)) : undefined;
+        if (sample) samples.push(sample);
+        else invalidSyncSamples++;
+      } catch {
+        invalidSyncSamples++;
+      }
+    }
+    rounds.push(samples);
+  }
+  await sampleRound();
   const backlogBefore = await aiSnapshot?.();
   const workloadStarted = performance.now();
   const fans: Fan[] = Array.from({ length: clientCount }, () => ({
@@ -303,12 +329,22 @@ async function benchmark(
   async function connect(fan: Fan) {
     const target = new URL(url);
     target.searchParams.set('since', String(fan.cursor));
+    target.searchParams.set('ready', '1');
     const socket = new WebSocket(target, { handshakeTimeout: connectTimeout });
     fan.socket = socket;
     socket.on('message', raw => {
       const at = performance.now();
       try {
         const message = JSON.parse(raw.toString());
+        if (message.type === 'ready') {
+          if (message.matchId !== values.match || message.seq !== fan.cursor) throw new Error('Invalid replay acknowledgment');
+          if (fan.readyAt === undefined) {
+            if (fan.generation > 0 && message.seq < fan.replayThrough) throw new Error('Incomplete replay acknowledgment');
+            if (fan.generation > 0) fan.replayThrough = message.seq;
+            fan.readyAt = at;
+          }
+          return;
+        }
         if (message.type === 'commentary' || message.type === 'innings-summary'
           || message.type === 'commentary-unavailable' || message.type === 'innings-summary-unavailable') {
           const aiEvent = matchAiEventSchema.parse(message);
@@ -340,9 +376,9 @@ async function benchmark(
         }
         if (ball.seq !== fan.cursor + 1) fan.disorder.push(ball.seq);
         fan.cursor = Math.max(fan.cursor, ball.seq);
-        const start = publicationTimes?.get(ball.seq);
-        const latency = publicationTimes ? (start === undefined ? NaN : at - start) : Date.now() - Date.parse(ball.createdAt);
-        fan.receipts.set(ball.seq, { at, latency, generation: fan.generation });
+        fan.receipts.set(ball.seq, { at, generation: fan.generation, delivery: {
+          transactionStartedAt: Date.parse(ball.createdAt), timing: ball.deliveryTiming,
+        } });
       } catch {
         fan.failure = 'Invalid ball message';
         socket.terminate();
@@ -373,6 +409,9 @@ async function benchmark(
   let aiResults: object | undefined;
   try {
     await Promise.all(fans.map(async fan => { await connect(fan); connected++; }));
+    if (!await until(() => fans.every(fan => fan.readyAt !== undefined), connectTimeout)) {
+      throw new Error('Initial replay did not complete');
+    }
     first = await latestSeq() + 1;
     end = first + liveBallCount - 1;
     const submissions = predictionFans.length > 0
@@ -397,10 +436,17 @@ async function benchmark(
         fan.generation++;
         fan.replayThrough = through;
         fan.reconnectStart = performance.now();
+        fan.readyAt = undefined;
         await connect(fan);
       }));
     }
-    windowObserved = await until(() => fans.every(fan => fan.cursor >= end), liveBallCount * 4000 + 15_000);
+    const refresh = (async () => {
+      if (await until(() => stable.every(fan => fan.cursor >= first + Math.floor(liveBallCount / 2)),
+        liveBallCount * 4000 + 15_000)) await sampleRound();
+    })();
+    windowObserved = await until(() => fans.every(fan => fan.cursor >= end && fan.readyAt !== undefined),
+      liveBallCount * 4000 + 15_000);
+    await refresh;
     if (submissions) {
       const result = await submissions;
       if (!result) throw new Error('Prediction workload failed to submit');
@@ -476,8 +522,16 @@ async function benchmark(
     }
   }
 
-  const latencies: number[] = [];
+  await sampleRound();
+  const sync = publicationTimes
+    ? { clockId: serverClockId, lower: 0, upper: 0, offset: 0, uncertainty: 0, rtt: 0 }
+    : synchronizeClock(rounds);
+  const latencies: NonNullable<ReturnType<typeof deliveryLatency>>[] = [];
+  const estimatedDeliveries: { seq: number; latency: number }[] = [];
+  const observed = new Map<number, ObservedDelivery>();
   const spread: number[] = [];
+  let missingTiming = 0;
+  let invalidTiming = 0;
   let missing = 0;
   let replayMissing = 0;
   let replayExpected = 0;
@@ -488,13 +542,25 @@ async function benchmark(
     for (const fan of fans) {
       const receipt = fan.receipts.get(seq);
       if (!receipt) missing++;
+      if (receipt && (!observed.has(seq) || receipt.delivery.timing)) observed.set(seq, receipt.delivery);
       const replayed = seq > fan.disconnectedAtSeq && seq <= fan.replayThrough;
       if (replayed) continue;
       expectedLive++;
       if (!receipt) continue;
       actualLive++;
       arrivals.push(receipt.at);
-      latencies.push(receipt.latency);
+      const timing = receipt.delivery.timing;
+      if (!timing) {
+        missingTiming++;
+        continue;
+      }
+      const estimate = sync?.clockId === timing.clockId && timing.committedAt <= timing.publishedAt
+        ? deliveryLatency(performance.timeOrigin + receipt.at, timing.publishedAt, sync) : undefined;
+      if (!estimate) invalidTiming++;
+      else {
+        latencies.push(estimate);
+        estimatedDeliveries.push({ seq, latency: estimate.estimate });
+      }
     }
     if (arrivals.length > 0) spread.push(Math.max(...arrivals) - Math.min(...arrivals));
   }
@@ -504,52 +570,63 @@ async function benchmark(
       replayExpected++;
       if (fan.receipts.get(seq)?.generation !== 1) replayMissing++;
     }
-    const lastReplay = fan.receipts.get(fan.replayThrough);
-    if (lastReplay?.generation === 1) replayTimes.push(lastReplay.at - fan.reconnectStart);
+    if (fan.readyAt !== undefined && fan.generation === 1) replayTimes.push(fan.readyAt - fan.reconnectStart);
   }
-  const successful = returning.filter(fan => !fan.failure && fan.duplicate.length === 0 && fan.disorder.length === 0
+  const successful = returning.filter(fan => !fan.failure && fan.readyAt !== undefined
+    && fan.duplicate.length === 0 && fan.disorder.length === 0
     && fan.replayThrough - fan.disconnectedAtSeq >= 3
     && Array.from({ length: fan.replayThrough - fan.disconnectedAtSeq }, (_, index) => fan.disconnectedAtSeq + index + 1)
       .every(seq => fan.receipts.get(seq)?.generation === 1)).length;
   const duplicates = fans.reduce((total, fan) => total + fan.duplicate.filter(seq => seq <= end).length, 0);
   const outOfOrder = fans.reduce((total, fan) => total + fan.disorder.filter(seq => seq <= end).length, 0);
-  const invalidLatencies = latencies.filter(ms => !Number.isFinite(ms) || ms < 0).length;
-  const slow = latencies.filter(ms => ms > threshold).length;
-  const simulatorIntervals = [];
+  const verdict = latencyVerdict(latencies, expectedLive, threshold);
+  const intervals = { transactionStartMs: [] as number[], commitMs: [] as number[], publicationMs: [] as number[] };
+  const lateCommits: { seq: number; intervalMs: number }[] = [];
   let slowestDelivery: ({ seq: number; intervalMs: number } & DeliveryTiming) | undefined;
-  if (publicationTimes) {
-    for (let seq = first + 1; seq <= end; seq++) {
-      const previous = publicationTimes.get(seq - 1);
-      const current = publicationTimes.get(seq);
-      if (previous !== undefined && current !== undefined) {
-        const intervalMs = current - previous;
-        simulatorIntervals.push(intervalMs);
-        if (!slowestDelivery || intervalMs > slowestDelivery.intervalMs) {
-          slowestDelivery = { seq, intervalMs, ...transactionTiming.get(seq) };
-        }
+  for (let seq = first + 1; seq <= end; seq++) {
+    const timing = observedIntervals(observed.get(seq - 1), observed.get(seq));
+    for (const key of ['transactionStartMs', 'commitMs', 'publicationMs'] as const) {
+      const interval = timing[key];
+      if (interval !== undefined) intervals[key].push(interval);
+    }
+    if (timing.commitMs !== undefined) {
+      if (timing.commitMs > 3000) lateCommits.push({ seq, intervalMs: timing.commitMs });
+      if (!slowestDelivery || timing.commitMs > slowestDelivery.intervalMs) {
+        slowestDelivery = { seq, intervalMs: timing.commitMs, ...transactionTiming.get(seq) };
       }
     }
   }
+  const cadenceVerdict = lateCommits.length ? 'failed'
+    : intervals.commitMs.length === liveBallCount - 1 ? 'passed' : 'inconclusive';
   console.log(JSON.stringify({
     connected, observedLiveBalls: spread.length, expectedDeliveries: clientCount * liveBallCount,
     actualDeliveries: clientCount * liveBallCount - missing, missing, duplicates, outOfOrder,
     expectedLive, actualLive, missingLive: expectedLive - actualLive, liveLatencySamples: latencies.length,
-    latencyReference: publicationTimes ? 'monotonic time from post-commit publication to receipt'
-      : 'database transaction-start wall time to receipt, an upper bound with synchronized clocks',
-    deliveryMs: summary(latencies.filter(Number.isFinite)), invalidLatencies, overThreshold: slow,
+    latencyReference: 'server post-commit publication to client receipt',
+    clockSynchronization: { offsetServerMinusClientMs: sync?.offset ?? null, roundTripMs: sync?.rtt ?? null,
+      uncertaintyMs: sync?.uncertainty ?? null, validSamplesByRound: rounds.map(round => round.length), invalidSyncSamples },
+    deliveryMs: summary(latencies.map(sample => sample.estimate)),
+    deliveryBoundsMs: { lower: summary(latencies.map(sample => sample.lower)), upper: summary(latencies.map(sample => sample.upper)) },
+    negativeEstimatesWithinUncertainty: latencies.filter(sample => sample.estimate < 0).length,
+    missingTiming, invalidTiming, latencyThresholdMs: threshold, latencyVerdict: verdict,
+    estimatedOverThreshold: estimatedDeliveries.filter(delivery => delivery.latency > threshold),
+    confirmedOverThreshold: latencies.filter(sample => sample.lower > threshold).length,
     fanoutSpreadMs: summary(spread), reconnectReplayMs: summary(replayTimes),
     replayExpected, replayReceived: replayExpected - replayMissing, reconnectSuccessful: successful,
     reconnectAttempted: reconnectCount, reconnectSuccessRate: reconnectCount ? successful / reconnectCount : null,
-    simulatorIntervalsMs: summary(simulatorIntervals),
-    simulatorIntervalSamplesMs: simulatorIntervals.map(ms => Math.round(ms * 100) / 100),
-    intervalsOver3000Ms: simulatorIntervals.filter(ms => ms > 3000).length,
+    cadence: { verdict: cadenceVerdict, expectedIntervals: liveBallCount - 1,
+      transactionStartMs: { samples: intervals.transactionStartMs.length, ...summary(intervals.transactionStartMs) },
+      commitAcknowledgmentMs: { samples: intervals.commitMs.length, ...summary(intervals.commitMs) },
+      publicationMs: { samples: intervals.publicationMs.length, ...summary(intervals.publicationMs) },
+      intervalsOver3000Ms: lateCommits },
     slowestDelivery, schedulerDelayMs: summary(schedulerDelay),
     predictionResults, chatResults, aiResults, failure,
   }, null, 2));
   if (failure || !windowObserved || connected !== clientCount || missing || replayMissing || duplicates || outOfOrder
-    || invalidLatencies || slow || successful !== reconnectCount || fans.some(fan => fan.failure)) {
+    || successful !== reconnectCount || fans.some(fan => fan.failure)) {
     throw new Error('WebSocket load assertions failed');
   }
+  if (verdict !== 'passed' || cadenceVerdict !== 'passed') throw new Error('Latency or committed cadence requirement was not established');
 }
 
 const publications = new Map<number, number>();

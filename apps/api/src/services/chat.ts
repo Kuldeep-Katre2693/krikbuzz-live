@@ -1,5 +1,6 @@
 import type { ChatEvent, ChatMessage } from '@krikbuzz/shared';
 import type { Moderator } from '../ai/moderation.ts';
+import { AiProviderError } from '../ai/provider.ts';
 import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
 import { HttpError } from '../lib/http-error.ts';
 import { createChatRateLimit } from './chat-rate-limit.ts';
@@ -26,8 +27,9 @@ export function createChatService(prisma: PrismaClient, moderate: Moderator, pub
     async submit(matchId: string, userId: string, text: string) {
       await requireMatch(matchId);
       await limiter.reserve(userId);
-      const decision = await moderate(text).catch(() => {
-        throw new HttpError(503, 'Chat moderation is temporarily unavailable. Try again shortly.');
+      const decision = await moderate(text).catch((error: unknown) => {
+        const retry = error instanceof AiProviderError ? error.retryMs : undefined;
+        throw new HttpError(503, 'Chat moderation is temporarily unavailable.', retry ? Math.ceil(retry / 1000) : undefined);
       });
       if (!decision.allowed) throw new HttpError(422, 'This message was blocked by chat moderation.');
 

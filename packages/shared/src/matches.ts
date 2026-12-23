@@ -30,6 +30,7 @@ export const ballEventSchema = z.object({
   cycleId: z.string(),
   seq: z.int().positive(),
   createdAt: z.iso.datetime(),
+  deliveryTiming: z.object({ clockId: z.string().min(1), committedAt: z.number(), publishedAt: z.number() }).optional(),
   innings: z.int().min(1),
   over: z.int().min(1),
   ballInOver: z.int().min(1).max(6),

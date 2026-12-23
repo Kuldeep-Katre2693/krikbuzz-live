@@ -76,7 +76,7 @@ export const ChatPanel = memo(function ChatPanel({ matchId, token, live, connect
       if (!(failure instanceof ApiError)) setError('Could not send your message. Try again.');
       else if (failure.status === 422) setError('Moderation blocked this message. Edit it and try again.');
       else if (failure.status === 429) setError(`Chat limit reached. ${retryHint(failure)}`);
-      else if (failure.status === 503) setError(`Moderation is temporarily unavailable. ${retryHint(failure)}`);
+      else if (failure.status === 503) setError(`Moderation is temporarily unavailable. ${retryHint(failure)}`.trim());
       else if (failure.status === 401) setError('Your session expired. Sign in again to chat.');
       else setError('Could not send your message. Try again.');
     } finally {
@@ -87,7 +87,7 @@ export const ChatPanel = memo(function ChatPanel({ matchId, token, live, connect
 
   const shown = archive?.messages ?? messages;
   return <section className="panel" aria-labelledby="chat-title">
-    <PanelHeading id="chat-title" icon={<MessageCircle size={20} />} title="Fan chat" detail="Talk cricket with other fans. Messages are moderated." />
+    <PanelHeading id="chat-title" icon={<MessageCircle size={20} />} title="Fan chat" detail="AI moderation has a limited daily allowance." />
     <div className="panel-body">
       {(next || archive) && <div className="archive-controls">
         {next && <button className="text-button" disabled={olderLoading} onClick={older}><History size={16} /> {olderLoading ? 'Loading…' : 'Older messages'}</button>}

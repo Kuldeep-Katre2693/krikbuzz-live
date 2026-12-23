@@ -2,6 +2,7 @@ import { demoMatchId, type BallEvent, type MatchSummary, type PredictionWindow }
 import { commentaryAvailability, commentaryResult } from '../ai/jobs.ts';
 import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
 import { HttpError } from '../lib/http-error.ts';
+import { clockTime } from '../lib/server-clock.ts';
 import { sqlSchema } from '../lib/prisma.ts';
 import { latestInnings, readCycles, reserveNextCycle } from './cycles.ts';
 import { createCricketStats } from './cricket-stats.ts';
@@ -26,6 +27,7 @@ export interface MatchCommitUpdates {
   allocationMs?: number;
   transactionStartMs?: number;
   transactionMs?: number;
+  committedAt?: number;
 }
 
 function ballEvent(ball: Prisma.BallGetPayload<{ include: typeof ballRelations }>): BallEvent {
@@ -149,6 +151,7 @@ export function createMatchService(
     }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 15_000 });
     if (committed && onCommitted) {
       try {
+        committed.updates.committedAt = clockTime();
         committed.updates.transactionMs = performance.now() - started;
         onCommitted(committed.ball, committed.updates);
       } catch {

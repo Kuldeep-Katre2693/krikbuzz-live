@@ -5,6 +5,7 @@ import { z } from 'zod';
 export const defaultSimulatorIntervalMs = 2300;
 export const defaultAiModel = 'openai/gpt-oss-20b';
 
+const dailyFeatureLimit = z.coerce.number().int().min(0).max(250_000).optional();
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -19,6 +20,10 @@ const envSchema = z.object({
   AI_WORKER_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   AI_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(10_000).default(10),
   AI_REQUESTS_PER_DAY: z.coerce.number().int().min(1).max(250_000).default(100),
+  AI_COMMENTARY_REQUESTS_PER_DAY: dailyFeatureLimit,
+  AI_SUMMARY_REQUESTS_PER_DAY: dailyFeatureLimit,
+  AI_ASK_REQUESTS_PER_DAY: dailyFeatureLimit,
+  AI_MODERATION_REQUESTS_PER_DAY: dailyFeatureLimit,
   AI_CONCURRENCY: z.coerce.number().int().min(2).max(16).default(3),
 });
 
@@ -56,5 +61,15 @@ export function readEnv() {
   loadEnvironment();
   const result = envSchema.safeParse(process.env);
   if (!result.success) throw new Error(`Invalid environment settings: ${result.error.issues.map(issue => issue.path.join('.')).join(', ')}`);
-  return result.data;
+  const settings = result.data;
+  const defaultTotal = Math.min(100, settings.AI_REQUESTS_PER_DAY);
+  const commentary = settings.AI_COMMENTARY_REQUESTS_PER_DAY ?? Math.floor(defaultTotal * 0.4);
+  const summary = settings.AI_SUMMARY_REQUESTS_PER_DAY ?? Math.floor(defaultTotal * 0.1);
+  const ask = settings.AI_ASK_REQUESTS_PER_DAY ?? Math.ceil(defaultTotal * 0.25);
+  const moderation = settings.AI_MODERATION_REQUESTS_PER_DAY
+    ?? defaultTotal - Math.floor(defaultTotal * 0.4) - Math.floor(defaultTotal * 0.1) - Math.ceil(defaultTotal * 0.25);
+  if (commentary + summary + ask + moderation > settings.AI_REQUESTS_PER_DAY) {
+    throw new Error('AI feature request limits must fit within AI_REQUESTS_PER_DAY.');
+  }
+  return { ...settings, aiFeatureLimits: { commentary, summary, ask, moderation } };
 }

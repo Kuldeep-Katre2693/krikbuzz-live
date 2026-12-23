@@ -11,6 +11,7 @@ import { createAiQuotaStore } from './ai/quota-store.ts';
 import { createApp } from './app.ts';
 import { defaultAiModel, readDatabaseUrl, readEnv, readJwtSecret } from './config/env.ts';
 import { createPrismaClient } from './lib/prisma.ts';
+import { clockTime } from './lib/server-clock.ts';
 import { attachBallHub } from './realtime/hub.ts';
 import { createMatchAiRouter } from './routes/match-ai.ts';
 import { createAuthService } from './services/auth.ts';
@@ -23,7 +24,7 @@ import { prismaUsers } from './services/users.ts';
 const {
   NODE_ENV, PORT, DATABASE_POOL_MAX, TRUST_PROXY_HOPS, SIMULATOR_ENABLED, SIMULATOR_INTERVAL_MS,
   GROQ_API_KEY, AI_MODEL, AI_MODERATION_MODEL, AI_REQUEST_TIMEOUT_MS,
-  AI_WORKER_ENABLED, AI_REQUESTS_PER_MINUTE, AI_REQUESTS_PER_DAY, AI_CONCURRENCY,
+  AI_WORKER_ENABLED, AI_REQUESTS_PER_MINUTE, AI_REQUESTS_PER_DAY, AI_CONCURRENCY, aiFeatureLimits,
 } = readEnv();
 const secret = readJwtSecret();
 const databaseUrl = readDatabaseUrl();
@@ -35,7 +36,7 @@ if (webDist) {
   });
 }
 const prisma = createPrismaClient(databaseUrl, DATABASE_POOL_MAX);
-const aiLimits = { minute: AI_REQUESTS_PER_MINUTE, day: AI_REQUESTS_PER_DAY };
+const aiLimits = { minute: AI_REQUESTS_PER_MINUTE, day: AI_REQUESTS_PER_DAY, features: aiFeatureLimits };
 const budget = createAiBudget({ ...aiLimits, concurrency: AI_CONCURRENCY }, Date.now,
   GROQ_API_KEY ? createAiQuotaStore(prisma, aiLimits) : undefined);
 try {
@@ -54,11 +55,12 @@ const cadence = {
 };
 function publishBall(ball: BallEvent, updates: MatchCommitUpdates) {
   const started = performance.now();
-  hub.publish(ball);
+  hub.publish(ball, updates.committedAt);
   hub.publishPredictions(ball.matchId, updates);
   cadence.balls++;
-  if (lastBallAt) cadence.maxCommitIntervalMs = Math.max(cadence.maxCommitIntervalMs, started - lastBallAt);
-  lastBallAt = started;
+  const committedAt = updates.committedAt ?? clockTime();
+  if (lastBallAt) cadence.maxCommitIntervalMs = Math.max(cadence.maxCommitIntervalMs, committedAt - lastBallAt);
+  lastBallAt = committedAt;
   cadence.maxTransactionMs = Math.max(cadence.maxTransactionMs, updates.transactionMs ?? 0);
   cadence.maxTransactionStartMs = Math.max(cadence.maxTransactionStartMs, updates.transactionStartMs ?? 0);
   cadence.maxAllocationMs = Math.max(cadence.maxAllocationMs, updates.allocationMs ?? 0);
@@ -82,7 +84,7 @@ const simulatorDb = SIMULATOR_ENABLED ? createPrismaClient(databaseUrl, 1) : und
 const simulator = simulatorDb ? startSimulator(createMatchService(simulatorDb, undefined, publishBall), SIMULATOR_INTERVAL_MS, delay => {
   cadence.maxSchedulerDelayMs = Math.max(cadence.maxSchedulerDelayMs, delay);
 }) : undefined;
-const worker = createAiWorker(prisma, ai, { availableIn: () => budget.availableIn('background'), publish: hub.publishAi,
+const worker = createAiWorker(prisma, ai, { availableIn: feature => budget.availableIn('background', feature), publish: hub.publishAi,
   prioritizeLive: true, idleWaitMs: SIMULATOR_INTERVAL_MS });
 const runningAi = backgroundAvailable ? startAiWorker(worker) : undefined;
 let pruning: Promise<unknown> | undefined;

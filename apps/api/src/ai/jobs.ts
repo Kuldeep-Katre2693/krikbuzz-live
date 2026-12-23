@@ -61,7 +61,7 @@ export function createAiHistory(prisma: PrismaClient) {
 
 export function createAiWorker(prisma: PrismaClient, ai: MatchAi, options: {
   publish?: (event: MatchAiEvent) => void;
-  availableIn?: () => number;
+  availableIn?: (feature: 'commentary' | 'summary') => number;
   retryBaseMs?: number;
   leaseMs?: number;
   clock?: () => number;
@@ -77,7 +77,9 @@ export function createAiWorker(prisma: PrismaClient, ai: MatchAi, options: {
   let claims = 0;
 
   async function runOnce() {
-    const wait = options.availableIn?.() ?? 0;
+    const commentaryWait = options.availableIn?.('commentary') ?? 0;
+    const summaryWait = options.availableIn?.('summary') ?? 0;
+    const wait = Math.min(commentaryWait, summaryWait);
     if (wait > 0) return { processed: false, waitMs: wait };
     const leaseToken = randomUUID();
     const leaseMs = options.leaseMs ?? 60_000;
@@ -89,6 +91,8 @@ export function createAiWorker(prisma: PrismaClient, ai: MatchAi, options: {
         SELECT id FROM ${schema}."AiJob"
         WHERE status IN ('PENDING', 'RETRY', 'PROCESSING')
           AND "availableAt" <= (statement_timestamp() AT TIME ZONE 'UTC')
+          AND (("ballId" IS NOT NULL AND ${commentaryWait === 0}::boolean)
+            OR ("inningsId" IS NOT NULL AND ${summaryWait === 0}::boolean))
         ORDER BY CASE
           WHEN NOT ${preferLive}::boolean THEN 2
           WHEN "inningsId" IS NOT NULL AND "createdAt" >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '1 hour' THEN 0

@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { ballEventSchema } from '@krikbuzz/shared';
 import { once } from 'node:events';
 import { readdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -71,7 +72,7 @@ describe.skipIf(!url)('PostgreSQL match AI', () => {
     auth = createAuthService(prismaUsers(db), randomBytes(32).toString('base64'));
     fan = (await auth.signup({ email: 'a@example.test', password: 'fixture-password', name: 'Fan A' })).token;
     secondFan = (await auth.signup({ email: 'b@example.test', password: 'fixture-password', name: 'Fan B' })).token;
-    matches = createMatchService(db, () => outcome, ball => hub.publish(ball));
+    matches = createMatchService(db, () => outcome, (ball, updates) => hub.publish(ball, updates.committedAt));
     server = createServer(createApp(auth, matches, undefined, createMatchAiRouter(db, ai, auth)));
     hub = attachBallHub(server, matches);
     server.listen(0, '127.0.0.1');
@@ -139,6 +140,72 @@ describe.skipIf(!url)('PostgreSQL match AI', () => {
       expect(afterBackoff.availableIn('interactive')).toBeGreaterThan(85_000);
     } finally {
       await restartedDb.$disconnect();
+    }
+  });
+
+  test('persists feature limits across instances while preserving independent interactive capacity', async () => {
+    const restartedDb = createPrismaClient(fixtureUrl);
+    const options = { minute: 20, day: 5, concurrency: 3, features: { commentary: 1, summary: 1, ask: 1, moderation: 2 } };
+    const legacyRequest = new Date(Date.now() - 10_000);
+    const start = (client: typeof db) => createAiBudget(options, Date.now, createAiQuotaStore(client, options));
+    const input = { model: 'fixture', schema: {}, system: '', input: '{}' };
+    const upstream = vi.fn<AiProvider['completeJson']>()
+      .mockRejectedValueOnce(new AiProviderError('timeout')).mockResolvedValue({ ok: true });
+    const invoke = (budget: ReturnType<typeof start>, schemaName: string, priority: 'background' | 'interactive') =>
+      budget.wrap({ completeJson: upstream }).completeJson({ ...input, schemaName, priority });
+    try {
+      await db.aiQuota.update({ where: { id: 'groq' }, data: { requests: [legacyRequest], blockedUntil: null, featureRequests: [] } });
+      const results = await Promise.allSettled([db, restartedDb].map(client =>
+        invoke(start(client), 'ball_commentary', 'background')));
+      expect(results).toEqual(expect.arrayContaining([
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ kind: 'capacity' }) }),
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ kind: 'timeout' }) }),
+      ]));
+      expect(upstream).toHaveBeenCalledTimes(1);
+
+      const restarted = start(restartedDb);
+      await restarted.restore();
+      expect(restarted.availableIn('background', 'commentary')).toBeGreaterThan(23 * 3600_000);
+      for (const [schemaName, priority] of [
+        ['innings_highlights', 'background'], ['match_intent', 'interactive'], ['chat_moderation', 'interactive'],
+      ] as const) await expect(invoke(restarted, schemaName, priority)).resolves.toEqual({ ok: true });
+      await expect(invoke(restarted, 'chat_moderation', 'interactive')).rejects.toMatchObject({ kind: 'capacity' });
+      const row = await db.aiQuota.findUniqueOrThrow({ where: { id: 'groq' } });
+      expect(row.requests).toHaveLength(5);
+      expect(row.requests[0]).toEqual(legacyRequest);
+      expect(row.featureRequests).toMatchObject(['commentary', 'summary', 'ask', 'moderation'].map(feature => ({ feature })));
+      expect(upstream).toHaveBeenCalledTimes(4);
+    } finally {
+      await restartedDb.$disconnect();
+    }
+  });
+
+  test('adds same-process commit and publication timing to live balls and keeps replay historical', async () => {
+    const previous = (await db.match.findUniqueOrThrow({ where: { id: 'demo' } })).latestSeq;
+    const clock = (await request(`http://${origin}`).get('/api/clock').expect(200).expect('Cache-Control', 'no-store')).body;
+    const target = `ws://${origin}/ws?matchId=demo&since=${previous}`;
+    const live = new WebSocket(target);
+    let replay: WebSocket | undefined;
+    try {
+      const received = once(live, 'message', { signal: AbortSignal.timeout(8000) });
+      await once(live, 'open', { signal: AbortSignal.timeout(8000) });
+      const ball = await simulate();
+      const [raw] = await received;
+      const event = ballEventSchema.parse(JSON.parse(raw.toString()));
+      expect(event.seq).toBe(ball.seq);
+      expect(event.deliveryTiming?.clockId).toBe(clock.clockId);
+      expect(event.deliveryTiming!.committedAt).toBeGreaterThanOrEqual(clock.sentAt);
+      expect(event.deliveryTiming!.publishedAt).toBeGreaterThanOrEqual(event.deliveryTiming!.committedAt);
+      expect(clock.sentAt).toBeGreaterThanOrEqual(clock.receivedAt);
+
+      replay = new WebSocket(target);
+      const [historical] = await once(replay, 'message', { signal: AbortSignal.timeout(8000) });
+      const replayed = ballEventSchema.parse(JSON.parse(historical.toString()));
+      expect(replayed.seq).toBe(ball.seq);
+      expect(replayed.deliveryTiming).toBeUndefined();
+    } finally {
+      live.terminate();
+      replay?.terminate();
     }
   });
 
@@ -342,7 +409,6 @@ describe.skipIf(!url)('PostgreSQL match AI', () => {
     await db.innings.update({ where: { id: inningsId }, data: { wickets: 9 } });
     outcome = { kind: 'wicket' };
     const lastFirst = await simulate();
-    await db.aiJob.update({ where: { id: (await ballJob(lastFirst.seq)).id }, data: { availableAt: new Date(Date.now() + 60_000) } });
     await db.innings.update({ where: { id: inningsId }, data: { completed: true } });
     expect(await db.aiJob.count({ where: { inningsId } })).toBe(1);
     const ready = barrier<void>();
@@ -352,9 +418,11 @@ describe.skipIf(!url)('PostgreSQL match AI', () => {
       await release.promise;
       return fixtureAiProvider.completeJson(request);
     });
-    const generating = worker.runOnce();
+    const summaryWorker = createAiWorker(db, ai, { availableIn: feature => feature === 'commentary' ? 60_000 : 0 });
+    const generating = summaryWorker.runOnce();
     try {
       await ready.promise;
+      expect((await ballJob(lastFirst.seq)).status).toBe('PENDING');
       outcome = { kind: 'legal', runs: 6 };
       expect((await simulate()).innings).toBe(2);
       outcome = dot;
