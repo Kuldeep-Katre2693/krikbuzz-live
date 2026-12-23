@@ -1,4 +1,5 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
+import { offlineMatchSchema } from '@krikbuzz/shared';
 
 const createdAt = '2026-12-23T12:00:00.000Z';
 const score = { runs: 4, wickets: 0, legalBalls: 1, overs: '0.1', runRate: 24 };
@@ -240,5 +241,13 @@ test('auth dialog works by keyboard, restores focus, handles bad credentials, an
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out' }).press('Enter');
   await expect(trigger).toBeVisible();
-  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+  const stored = await page.evaluate(() => ({ keys: Object.keys(localStorage),
+    snapshot: localStorage.getItem('krikbuzz.public-match.v1'), sessionEntries: sessionStorage.length }));
+  expect(stored.keys).toEqual(['krikbuzz.public-match.v1']);
+  expect(stored.sessionEntries).toBe(0);
+  const snapshot = JSON.parse(stored.snapshot!);
+  expect(snapshot).toEqual(offlineMatchSchema.parse(snapshot));
+  for (const privateValue of [fanSession.token, user.email, user.name, 'example-password']) {
+    expect(stored.snapshot).not.toContain(privateValue);
+  }
 });

@@ -29,7 +29,7 @@ function PredictionForm({ target, title, cycle, pending, saved, canSubmit, token
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token || !available || !bucket || submitting.current) return;
+    if (!navigator.onLine || !token || !available || !bucket || submitting.current) return;
     submitting.current = true;
     setBusy(true);
     onFeedback('');

@@ -4,9 +4,9 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, postJson } from './api';
 import { Notice } from './ui';
 
-export function AuthDialog({ mode, onClose, onMode, onSession }: {
+export function AuthDialog({ mode, connected, onClose, onMode, onSession }: {
   mode: 'login' | 'signup'; onClose: () => void; onMode: (mode: 'login' | 'signup') => void;
-  onSession: (session: AuthResponse) => void;
+  onSession: (session: AuthResponse) => void; connected: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const emailField = useRef<HTMLInputElement>(null);
@@ -33,7 +33,7 @@ export function AuthDialog({ mode, onClose, onMode, onSession }: {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (request.current) return;
+    if (!connected || !navigator.onLine || request.current) return;
     const details = signup ? signupSchema.safeParse({ name, email, password }) : loginSchema.safeParse({ email, password });
     if (!details.success) {
       const field = details.error.issues[0]?.path[0];
@@ -82,7 +82,8 @@ export function AuthDialog({ mode, onClose, onMode, onSession }: {
         {signup && <small>Use at least 8 characters.</small>}
       </div>
       {error && <Notice error>{error}</Notice>}
-      <button className="button button-primary" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}</button>
+      {!connected && <Notice>Sign-in is available when the live connection returns.</Notice>}
+      <button className="button button-primary" disabled={busy || !connected}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}</button>
     </form>
     <div className="auth-switch">{signup ? 'Already have an account?' : 'New to Krikbuzz Live?'}
       <button className="text-button" disabled={busy} onClick={() => { setError(''); setPassword(''); setVisible(false); onMode(signup ? 'login' : 'signup'); }}>

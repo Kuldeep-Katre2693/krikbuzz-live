@@ -8,8 +8,8 @@ import { Loading, Notice, PanelHeading, SignInPrompt } from './ui';
 const chatTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 type ChatPage = Awaited<ReturnType<typeof readChat>>;
 
-export const ChatPanel = memo(function ChatPanel({ matchId, token, live, connections, onSignIn, active }: {
-  matchId: string; token?: string; live: ChatMessage[]; connections: number; onSignIn?: () => void; active: boolean;
+export const ChatPanel = memo(function ChatPanel({ matchId, token, live, connections, onSignIn, active, canSubmit }: {
+  matchId: string; token?: string; live: ChatMessage[]; connections: number; onSignIn?: () => void; active: boolean; canSubmit: boolean;
 }) {
   const [saved, setSaved] = useState<ChatMessage[]>([]);
   const [page, setPage] = useState<ChatPage>();
@@ -64,7 +64,7 @@ export const ChatPanel = memo(function ChatPanel({ matchId, token, live, connect
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token || !text.trim() || pending.current) return;
+    if (!canSubmit || !navigator.onLine || !token || !text.trim() || pending.current) return;
     pending.current = true;
     setSending(true);
     setError('');
@@ -116,7 +116,7 @@ export const ChatPanel = memo(function ChatPanel({ matchId, token, live, connect
         <div className="input-and-action">
           <input id="chat-message" placeholder="Talk about the match…" value={text} onChange={event => setText(event.target.value)}
             maxLength={maxChatLength} readOnly={sending} aria-describedby="chat-length" required />
-          <button className="button button-primary" disabled={sending || !text.trim()}>{sending ? 'Sending…' : 'Send'} <Send size={16} aria-hidden="true" /></button>
+          <button className="button button-primary" disabled={!canSubmit || sending || !text.trim()}>{sending ? 'Sending…' : 'Send'} <Send size={16} aria-hidden="true" /></button>
         </div>
         <small id="chat-length">{text.length}/{maxChatLength} characters</small>
       </form> : <SignInPrompt onSignIn={onSignIn} action="Sign in to join the conversation." />}

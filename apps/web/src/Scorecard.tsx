@@ -3,12 +3,13 @@ import { ClipboardList, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { readScorecard } from './matchApi';
 import { inningsComplete } from './matchState';
+import { restoreMatch, saveScorecard } from './offlineMatch';
 import { Loading, Notice, PanelHeading } from './ui';
 
-export function Scorecard({ matchId, match, connections, active }: {
-  matchId: string; match?: MatchSummary; connections: number; active: boolean;
+export function Scorecard({ matchId, match, connections, active, live }: {
+  matchId: string; match?: MatchSummary; connections: number; active: boolean; live: boolean;
 }) {
-  const [card, setCard] = useState<Card>();
+  const [card, setCard] = useState<Card | undefined>(() => restoreMatch()?.scorecard);
   const [selected, setSelected] = useState<{ cycleId: string; innings: number }>();
   const [error, setError] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -20,29 +21,30 @@ export function Scorecard({ matchId, match, connections, active }: {
   const retry = () => setRefresh(value => value + 1);
 
   useEffect(() => {
-    if (!active || !cycleId) return;
+    if (!live || !cycleId) return;
     const controller = new AbortController();
     setBusy(true);
     void readScorecard(matchId, controller.signal).then(data => {
       if (!controller.signal.aborted) {
         setCard(previous => previous && previous.asOfBallSeq > data.asOfBallSeq ? previous : data);
+        saveScorecard(data);
         setError(false);
       }
     }).catch(() => { if (!controller.signal.aborted) setError(true); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [matchId, cycleId, innings, finishedOver, complete, connections, active, refresh]);
+  }, [matchId, cycleId, innings, finishedOver, complete, connections, active, refresh, live]);
 
-  const current = card?.cycleId === cycleId ? card : undefined;
+  const current = card?.cycleId === cycleId || !live ? card : undefined;
   const selection = selected?.cycleId === cycleId ? selected?.innings : innings;
-  const entry = current?.innings.find(item => item.number === selection);
+  const entry = current?.innings.find(item => item.number === selection) ?? current?.innings.at(-1);
   return <section className="panel" aria-labelledby="scorecard-title">
     <PanelHeading id="scorecard-title" icon={<ClipboardList size={20} />} title="Scorecard"
-      detail={current ? `Cycle ${match?.cycle.number} · Through delivery #${current.asOfBallSeq}` : 'Batting and bowling by innings'}
-      action={current && <button className="icon-button" aria-label="Refresh scorecard" onClick={retry} disabled={busy}><RefreshCw size={17} /></button>} />
+      detail={current ? `${live ? 'Through' : 'Saved through'} delivery #${current.asOfBallSeq}` : 'Batting and bowling by innings'}
+      action={current && <button className="icon-button" aria-label="Refresh scorecard" onClick={retry} disabled={busy || !live}><RefreshCw size={17} /></button>} />
     <div className="panel-body">
-      {error && <Notice error retry={retry}>Could not refresh the scorecard.</Notice>}
-      {!current && !error && <Loading label="Loading scorecard" />}
+      {live && error && <Notice error retry={retry}>Could not refresh the scorecard.</Notice>}
+      {!current && (!live ? <Notice>No saved scorecard is available.</Notice> : !error && <Loading label="Loading scorecard" />)}
       {current && <div className="segmented" role="group" aria-label="Choose innings">
         {current.innings.map(item => <button key={item.number} aria-pressed={entry?.number === item.number}
           onClick={() => setSelected({ cycleId: current.cycleId, innings: item.number })}>Innings {item.number}</button>)}

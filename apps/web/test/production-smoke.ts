@@ -12,6 +12,7 @@ import {
 } from '@krikbuzz/shared';
 import { createPrismaClient } from '../../api/src/lib/prisma.ts';
 import { hashPassword } from '../../api/src/services/passwords.ts';
+import { verifyOffline } from './offline-smoke.ts';
 
 const dbUrl = process.env.PRODUCTION_SMOKE_DATABASE_URL;
 function isLocalDatabase(value: string) {
@@ -167,6 +168,18 @@ try {
   assert.equal(ai.backgroundAvailable, false);
   await expect(page.getByText('AI temporarily unavailable').first()).toBeVisible();
   assert.equal((await call(matchPath + '/ask', { body: { question: 'What is the current run rate?' }, token })).status, 503);
+  await verifyOffline(browser, origin, { email: details.email, password: details.password }, async () => {
+    const cycleNumber = async () => (await (await call('/api/matches')).json()).matches[0].cycle.number as number;
+    const cycle = await cycleNumber();
+    for (let attempt = 0; attempt < 20 && await cycleNumber() === cycle; attempt++) {
+      await db.innings.updateMany({ where: { completed: false, cycle: { matchId: 'demo' } }, data: { legalBalls: 119 } });
+      assert.equal((await call(matchPath + '/simulate', { body: {}, token: adminToken })).status, 201);
+    }
+    assert(await cycleNumber() > cycle, 'The isolated simulator advanced through a match cycle while the browser was offline');
+    for (let caughtUp = 0; caughtUp < 65; caughtUp++) {
+      assert.equal((await call(matchPath + '/simulate', { body: {}, token: adminToken })).status, 201);
+    }
+  });
   console.log('Compiled production smoke passed (Express, Edge/Chromium, PostgreSQL, WebSocket restart and fixture Groq).');
 } finally {
   await Promise.all([browser?.close(), stop?.()]);

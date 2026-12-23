@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { mergeChatMessages } from './chatApi';
 import { readBalls, readMatch } from './matchApi';
 import { applyBall } from './matchState';
+import { restoreMatch, saveMatch } from './offlineMatch';
 
 export type ConnectionState = 'Connecting' | 'Live' | 'Reconnecting' | 'Offline';
 const historySize = 60;
@@ -24,17 +25,29 @@ export function useBallFeed() {
   const [connections, setConnections] = useState(0);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [retryCount, setRetryCount] = useState(0);
+  const [updatedAt, setUpdatedAt] = useState<string>();
+  const [browserOnline, setBrowserOnline] = useState(() => navigator.onLine);
   const retryFeed = useCallback(() => setRetryCount(count => count + 1), []);
 
   useEffect(() => {
     const lifecycle = new AbortController();
     const { signal } = lifecycle;
-    let snapshot: MatchSummary | undefined;
+    const cached = restoreMatch();
+    let snapshot: MatchSummary | undefined = cached?.match;
+    let recent: BallEvent[] = cached?.balls ?? [];
+    let recoveringSnapshot = Boolean(cached);
     let socket: WebSocket | undefined;
     let starting = false;
     let attempts = 0;
     let retry: ReturnType<typeof setTimeout>;
     let deadline: ReturnType<typeof setTimeout>;
+
+    function record() {
+      if (!snapshot) return;
+      const now = new Date().toISOString();
+      setUpdatedAt(now);
+      saveMatch(snapshot, recent, now);
+    }
 
     function schedule() {
       if (signal.aborted) return;
@@ -50,15 +63,17 @@ export function useBallFeed() {
       starting = true;
       setState(attempts ? 'Reconnecting' : 'Connecting');
       try {
-        if (!snapshot) {
+        if (!snapshot || attempts >= 3) {
           const request = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
           const initial = await readMatch(request);
           const history = initial.latestSeq ? await readBalls(demoMatchId, initial.latestSeq + 1, historySize, request) : [];
           if (signal.aborted) return;
           if (initial.latestSeq && history.at(-1)?.seq !== initial.latestSeq) throw new Error('Incomplete match snapshot');
           snapshot = initial;
+          recent = history;
           setMatch(initial);
           setBalls(history);
+          record();
           if (!navigator.onLine) return;
         }
         const url = new URL('/ws', location.href);
@@ -67,7 +82,7 @@ export function useBallFeed() {
         const connection = new WebSocket(url);
         socket = connection;
         let replayReady = false;
-        const reconnect = attempts > 0;
+        const reconnect = attempts > 0 || recoveringSnapshot;
         deadline = setTimeout(() => connection.close(), 20_000);
         connection.onmessage = ({ data }) => {
           if (!snapshot || signal.aborted || socket !== connection) return;
@@ -82,6 +97,16 @@ export function useBallFeed() {
                 setState('Live');
                 setConnections(count => count + 1);
                 attempts = 0;
+                recoveringSnapshot = false;
+                record();
+                if (reconnect) {
+                  void readMatch(AbortSignal.any([signal, AbortSignal.timeout(8000)])).then(confirmed => {
+                    if (signal.aborted || socket !== connection || confirmed.latestSeq !== snapshot?.latestSeq) return;
+                    snapshot = confirmed;
+                    setMatch(confirmed);
+                    record();
+                  }).catch(() => { /* The acknowledged ordered replay still applies. */ });
+                }
                 if (reconnect && snapshot.latestSeq) {
                   const through = snapshot.latestSeq;
                   void readBalls(demoMatchId, through + 1, historySize, AbortSignal.any([signal, AbortSignal.timeout(8_000)]))
@@ -103,8 +128,10 @@ export function useBallFeed() {
               if (ball.seq <= snapshot.latestSeq) return;
               if (ball.seq !== snapshot.latestSeq + 1) throw new Error('Missing delivery');
               snapshot = applyBall(snapshot, ball);
+              recent = [...recent, ball].slice(-historySize);
               setMatch(snapshot);
               setBalls(current => [...current, ball].slice(-historySize));
+              record();
               return;
             }
             const ai = matchAiEventSchema.safeParse(message);
@@ -143,12 +170,16 @@ export function useBallFeed() {
       }
     }
 
-    function online() { if (!socket) { clearTimeout(retry); retry = setTimeout(start, 0); } }
-    function offline() { setState('Offline'); clearTimeout(retry); socket?.close(); }
+    function online() {
+      setBrowserOnline(navigator.onLine);
+      if (!socket) { clearTimeout(retry); retry = setTimeout(start, 0); }
+    }
+    function offline() { setBrowserOnline(false); setState('Offline'); clearTimeout(retry); socket?.close(); }
     window.addEventListener('online', online);
     window.addEventListener('offline', offline);
-    setMatch(undefined);
-    setBalls([]);
+    setMatch(cached?.match);
+    setBalls(recent);
+    setUpdatedAt(cached?.updatedAt);
     setAiUpdates([]);
     setState(navigator.onLine ? 'Connecting' : 'Offline');
     online();
@@ -163,7 +194,7 @@ export function useBallFeed() {
   }, [retryCount]);
 
   return {
-    state, match, balls, aiUpdates, leaderboard, windowUpdate, connections, chatMessages,
+    state, match, balls, aiUpdates, leaderboard, windowUpdate, connections, chatMessages, updatedAt, browserOnline,
     retry: retryFeed,
   };
 }

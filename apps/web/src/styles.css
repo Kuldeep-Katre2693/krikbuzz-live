@@ -61,6 +61,10 @@ abbr[title] { text-decoration: none; }
 .app-main { padding-top: 16px; }
 .app-main:focus { outline: none; }
 .app-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; margin-top: 22px; padding-block: 15px 26px; border-top: 1px solid var(--border); color: var(--muted); font-size: .78rem; }
+.offline-notice { margin-block: 12px; padding: 10px 14px; border: 1px solid #536341; border-radius: 10px; background: #182219; color: #e3f2d9; }
+.offline-notice p { margin: 3px 0; }
+.pwa-controls { max-width: 28rem; }
+.pwa-controls summary { cursor: pointer; color: var(--lime); padding-block: 6px; }
 
 .button, .icon-button, .text-button {
   min-height: 44px;

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AuthDialog } from './AuthDialog';
 import { ChatPanel } from './ChatPanel';
 import { DeliveryFeed } from './DeliveryFeed';
+import { InstallApp } from './InstallApp';
 import { Leaderboard } from './Leaderboard';
 import { AskPanel, Highlights, useMatchAi } from './MatchAiPanel';
 import { inningsComplete } from './matchState';
@@ -34,10 +35,12 @@ export function App() {
   const [session, setSession] = useState<AuthResponse>();
   const [auth, setAuth] = useState<'login' | 'signup'>();
   const signIn = useCallback(() => setAuth('login'), []);
-  const onSignIn = session ? undefined : signIn;
   const token = session?.user.role === 'fan' ? session.token : undefined;
   const feed = useBallFeed();
   const { state, match, balls, connections, aiUpdates, chatMessages } = feed;
+  const live = state === 'Live';
+  const accountAvailable = feed.browserOnline && state !== 'Offline';
+  const onSignIn = session || !accountAvailable ? undefined : signIn;
   const picks = usePredictions(demoMatchId, token, feed);
   const complete = match && inningsComplete(match);
   const lastCompleted = match ? Math.max(0, match.innings - (complete ? 0 : 1)) : 0;
@@ -69,7 +72,7 @@ export function App() {
           {session ? <div className="account">
             <span className="account-name" title={session.user.name}><UserRound size={16} aria-hidden="true" />{session.user.name}</span>
             <button className="icon-button" aria-label="Sign out" title="Sign out" onClick={() => setSession(undefined)}><LogOut size={17} /></button>
-          </div> : <button className="button button-secondary account-signin" onClick={signIn}>
+          </div> : <button className="button button-secondary account-signin" onClick={signIn} disabled={!accountAvailable}>
             <UserRound size={16} aria-hidden="true" /> Sign in
           </button>}
         </div>
@@ -78,6 +81,12 @@ export function App() {
 
     <main className={`shell app-main${view === 'match' ? '' : ' section-view'}`} id="main-content" tabIndex={-1}>
       <Scoreboard match={match} balls={balls} state={state} retry={feed.retry} />
+      {!live && <div className="offline-notice" role="status">
+        <p>{!feed.browserOnline ? 'Your device is offline.' : state === 'Offline' ? 'The match server is unavailable. Retrying.' : 'Connecting to the match server.'}{match && feed.updatedAt &&
+          <> Showing saved match data. Last updated <time dateTime={feed.updatedAt}>{new Date(feed.updatedAt).toLocaleString()}</time>.</>}</p>
+        {!match && !feed.browserOnline && <p>No match data has been saved on this device. Connect once to save the match for offline viewing.</p>}
+        <p>Predictions, chat and Ask the Match are unavailable until the live connection returns.</p>
+      </div>}
       <nav className="match-nav" aria-label="Match sections">
         {navigation.map(({ id, label, icon: Icon }) => <a key={id} href={`#${id}`} aria-current={view === id ? 'page' : undefined}>
           <Icon size={19} strokeWidth={1.9} aria-hidden="true" /><span>{label}</span>
@@ -90,7 +99,7 @@ export function App() {
             <DeliveryFeed matchId={demoMatchId} balls={balls} commentary={ai.commentary} backgroundAvailable={ai.backgroundAvailable}
               loading={!match && state !== 'Offline'} />
           </div>
-          <div hidden={view !== 'scorecard'}><Scorecard matchId={demoMatchId} match={match} connections={connections} active={view === 'scorecard'} /></div>
+          <div hidden={view !== 'scorecard'}><Scorecard matchId={demoMatchId} match={match} connections={connections} active={view === 'scorecard'} live={live} /></div>
           <div hidden={view !== 'predictions'}>
             <PredictionsPanel snapshot={picks.window} own={picks.own} token={token} lastBall={balls.at(-1)} match={match}
               live={state === 'Live'} windowError={picks.windowError} privateError={picks.privateError} retry={picks.retry}
@@ -98,9 +107,9 @@ export function App() {
           </div>
           <div hidden={view !== 'leaderboard'}><Leaderboard board={picks.board} userId={session?.user.id} error={picks.boardError} retry={picks.retry} /></div>
           <div hidden={view !== 'chat'}><ChatPanel matchId={demoMatchId} live={chatMessages} token={token} connections={connections}
-            onSignIn={onSignIn} active={view === 'chat'} /></div>
+            onSignIn={live ? onSignIn : undefined} active={view === 'chat'} canSubmit={live} /></div>
           <div className="panel-stack" hidden={view !== 'match-ai'}>
-            <AskPanel matchId={demoMatchId} token={token} onSignIn={onSignIn} chase={Boolean(match?.target && !complete)} />
+            <AskPanel matchId={demoMatchId} token={token} onSignIn={live ? onSignIn : undefined} chase={Boolean(match?.target && !complete)} canSubmit={live} />
             <Highlights matchId={demoMatchId} recent={ai.summaries} cycle={match?.cycle.number}
               pending={lastCompleted && match ? { cycleId: match.cycle.id, innings: lastCompleted } : undefined}
               loading={ai.loading} error={ai.error} retry={ai.retry} backgroundAvailable={ai.backgroundAvailable} />
@@ -127,7 +136,7 @@ export function App() {
         </aside>
       </div>
     </main>
-    <footer className="shell app-footer"><span>Krikbuzz Live</span><span>Fictional teams · Simulated deliveries</span></footer>
-    {auth && <AuthDialog mode={auth} onClose={closeAuth} onMode={setAuth} onSession={value => { setSession(value); closeAuth(); }} />}
+    <footer className="shell app-footer"><span>Krikbuzz Live</span><InstallApp /><span>Fictional teams · Simulated deliveries</span></footer>
+    {auth && <AuthDialog mode={auth} connected={accountAvailable} onClose={closeAuth} onMode={setAuth} onSession={value => { setSession(value); closeAuth(); }} />}
   </>;
 }

@@ -12,3 +12,4 @@ export const healthResponseSchema = z.strictObject({
 });
 
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
+export { offlineMatchSchema, offlineScorecardSchema } from './offline.js';

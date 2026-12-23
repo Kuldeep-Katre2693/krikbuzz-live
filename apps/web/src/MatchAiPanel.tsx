@@ -43,8 +43,8 @@ async function readAi(matchId: string, signal: AbortSignal, cycle?: number) {
   return matchAiSnapshotSchema.parse(await api(`${matchPath(matchId)}/ai${cycle === undefined ? '' : `?cycle=${cycle}`}`, { signal }));
 }
 
-export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase }: {
-  matchId: string; token?: string; onSignIn?: () => void; chase: boolean;
+export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase, canSubmit }: {
+  matchId: string; token?: string; onSignIn?: () => void; chase: boolean; canSubmit: boolean;
 }) {
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
@@ -56,7 +56,7 @@ export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token || request.current || !question.trim()) return;
+    if (!canSubmit || !navigator.onLine || !token || request.current || !question.trim()) return;
     const controller = new AbortController();
     request.current = controller;
     setAsking(true);
@@ -90,7 +90,7 @@ export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase
         <div className="input-and-action">
           <input ref={input} id="match-question" value={question} maxLength={300} readOnly={asking} required
             placeholder="Ask about a player, score or innings…" onChange={event => setQuestion(event.target.value)} />
-          <button className="button button-primary" disabled={asking || !question.trim()}>{asking ? 'Checking…' : 'Ask'} <Sparkles size={16} aria-hidden="true" /></button>
+          <button className="button button-primary" disabled={!canSubmit || asking || !question.trim()}>{asking ? 'Checking…' : 'Ask'} <Sparkles size={16} aria-hidden="true" /></button>
         </div>
       </form> : <SignInPrompt onSignIn={onSignIn} action="Sign in to ask a question." />}
       {asking && <p role="status" className="muted">Checking the stored match data…</p>}

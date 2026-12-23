@@ -29,6 +29,11 @@ export function createApp(auth?: AuthService, matches?: MatchService, chat?: Cha
   app.use('/api', (_request, response) => { response.status(404).json({ error: 'API route not found' }); });
   app.use('/ws', (_request, response) => { response.status(426).set('Upgrade', 'websocket').end(); });
   if (webDist) {
+    app.get(['/sw.js', '/manifest.webmanifest'], (request, response) => {
+      const worker = request.path === '/sw.js';
+      response.type(worker ? 'text/javascript' : 'application/manifest+json').set('Cache-Control', 'no-cache')
+        .sendFile(join(webDist, worker ? 'sw.js' : 'manifest.webmanifest'), { cacheControl: false });
+    });
     app.use('/assets', express.static(join(webDist, 'assets'), { immutable: true, maxAge: '1y', index: false, redirect: false }));
     app.use('/assets', (_request, response) => { response.sendStatus(404); });
     app.use(express.static(webDist, { index: false, redirect: false }));
