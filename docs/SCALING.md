@@ -50,6 +50,27 @@ To benchmark a running pair, use the existing WebSocket load command with a seco
 npm run test:load:ws -- --url ws://127.0.0.1:3000/ws --peer-url ws://127.0.0.1:3001/ws --clients 50 --balls 20 --reconnect 10
 ```
 
+## Verified results
+
+On the Ubuntu runner, 25 viewers started on each of two compiled Node processes. All 1,000 expected deliveries arrived across 20 consecutive balls with zero missing, duplicate, or out-of-order deliveries. Both backends originated deliveries. The benchmark recorded 970 live latency samples, including 485 deliveries that crossed Redis to the other backend. All 10 reconnecting viewers switched backends and received all 30 missed balls. [Integration run](https://github.com/Kuldeep-Katre2693/krikbuzz-live/actions/runs/51393086208)
+
+| Measurement | Median | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Publication to client receipt | 1.79 ms | 4.74 ms | 6.81 ms | 7.06 ms |
+| Fan-out arrival spread | 2.22 ms | 4.22 ms | 6.47 ms | 6.47 ms |
+| Reconnect to replay completion | 18.42 ms | 22.97 ms | 22.97 ms | 22.97 ms |
+| PostgreSQL transaction-start interval | 2,335 ms | 2,449 ms | 2,449 ms | 2,449 ms |
+| Commit acknowledgement interval | 2,331.54 ms | 2,448.96 ms | 2,448.96 ms | 2,448.96 ms |
+| Publication interval | 2,331.56 ms | 2,448.97 ms | 2,448.97 ms | 2,448.97 ms |
+
+Server-minus-client clock offsets were +0.16 ms and +0.11 ms. The best round-trip samples were 0.88 ms and 1.44 ms, with offset uncertainty of ±0.44 ms and ±0.51 ms. All 24 synchronization samples were valid. The largest receipt upper bound was 7.57 ms. The largest commit-interval upper bound was 2,449.91 ms across 19 intervals.
+
+One prediction settled once. Both viewers saw its leaderboard update, chat reached both backends in both directions, and commentary and an innings summary reached both viewers. Across the two AI workers, 28 commentary jobs and one summary completed with one attempt each. PostgreSQL recorded three accepted Ask reservations and four moderation reservations, and denied the three Ask requests above the test allocation.
+
+During the Redis stop, both backends returned HTTP 503 from the realtime status endpoint. Viewers continued receiving ordered balls through PostgreSQL. After restart, viewers replayed across backends, recovered chat from history, and received new Redis notifications. Stopping the active simulator process left the other simulator advancing, and the database ended with 29 contiguous ball sequences.
+
+A separate single-instance Windows run using the local bus also delivered all 1,000 expected deliveries and recovered all 30 missed balls across 10 reconnects. Its largest receipt upper bound was 18.56 ms and its longest commit acknowledgement interval was 2,316.65 ms. Both tests ran on isolated databases. The public Render deployment continues to use the single-instance architecture.
+
 ## Capacity beyond two backends
 
 At 100,000 viewers, per-connection memory and outbound TLS bandwidth, gateway connection limits, heartbeat timers, and replay bursts dominate. Each backend also holds its own PostgreSQL pool and reserved simulator connection. A hot match still has one serialization point for commits. Leaderboard invalidations and history reconnects can multiply database reads. Further work would need measured regional WebSocket capacity, bounded load-shedding, replay caching and staggered recovery. Groq request limits remain organization-wide. A two-instance CI run cannot establish public capacity at that scale.
