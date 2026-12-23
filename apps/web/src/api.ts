@@ -17,3 +17,12 @@ export async function api(path: string, options: RequestInit = {}): Promise<unkn
 
 export const matchPath = (id: string) => `/api/matches/${encodeURIComponent(id)}`;
 export const authorization = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+export function postJson(path: string, body: unknown, token?: string, signal?: AbortSignal) {
+  return api(path, { method: 'POST', body: JSON.stringify(body), signal,
+    headers: { 'Content-Type': 'application/json', ...(token && authorization(token)) } });
+}
+
+export function retryHint(error: ApiError) {
+  return error.retryAfterSeconds === undefined ? 'Try again shortly.' : `Try again in ${error.retryAfterSeconds} seconds.`;
+}

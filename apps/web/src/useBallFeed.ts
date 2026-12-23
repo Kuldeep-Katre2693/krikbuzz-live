@@ -1,109 +1,169 @@
 import {
-  ballEventSchema, chatEventSchema, matchAiEventSchema, predictionEventSchema,
-  type BallEvent, type ChatMessage, type Leaderboard, type MatchAiEvent, type PredictionWindow,
+  ballEventSchema, chatEventSchema, demoMatchId, matchAiEventSchema, predictionEventSchema,
+  type BallEvent, type ChatMessage, type Leaderboard, type MatchAiEvent, type MatchSummary, type PredictionWindow,
 } from '@krikbuzz/shared';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { mergeChatMessages } from './chatApi';
+import { readBalls, readMatch } from './matchApi';
+import { applyBall } from './matchState';
 
-export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error';
+export type ConnectionState = 'Connecting' | 'Live' | 'Reconnecting' | 'Offline';
+const historySize = 60;
 
-export function useBallFeed(matchId: string | null) {
-  const [state, setState] = useState<ConnectionState>('disconnected');
-  const [recentBalls, setRecentBalls] = useState<BallEvent[]>([]);
+export function newer<T extends { asOfBallSeq: number }>(current: T | null, incoming: T): T {
+  return current && current.asOfBallSeq >= incoming.asOfBallSeq ? current : incoming;
+}
+
+export function useBallFeed() {
+  const [state, setState] = useState<ConnectionState>('Connecting');
+  const [match, setMatch] = useState<MatchSummary>();
+  const [balls, setBalls] = useState<BallEvent[]>([]);
   const [aiUpdates, setAiUpdates] = useState<MatchAiEvent[]>([]);
   const [leaderboard, setLeaderboard] = useState<Leaderboard | null>(null);
   const [windowUpdate, setWindowUpdate] = useState<PredictionWindow | null>(null);
   const [connections, setConnections] = useState(0);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [retryCount, setRetryCount] = useState(0);
+  const retryFeed = useCallback(() => setRetryCount(count => count + 1), []);
 
   useEffect(() => {
-    let active = true;
-    let cursor = 0;
-    let attempts = 0;
+    const lifecycle = new AbortController();
+    const { signal } = lifecycle;
+    let snapshot: MatchSummary | undefined;
     let socket: WebSocket | undefined;
+    let starting = false;
+    let attempts = 0;
     let retry: ReturnType<typeof setTimeout>;
-    let stable: ReturnType<typeof setTimeout>;
+    let deadline: ReturnType<typeof setTimeout>;
 
-    function connect() {
-      if (!active || !matchId) return;
-      setState(attempts === 0 ? 'connecting' : 'reconnecting');
-      const url = new URL('/ws', window.location.href);
-      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-      url.search = new URLSearchParams({ matchId, since: String(cursor) }).toString();
-      const connection = new WebSocket(url);
-      socket = connection;
-
-      connection.onopen = () => {
-        if (!active) return;
-        setState('connected');
-        setConnections(count => count + 1);
-        stable = setTimeout(() => { attempts = 0; }, 5000);
-      };
-      connection.onmessage = ({ data }) => {
-        if (!active) return;
-        try {
-          const message: unknown = JSON.parse(String(data));
-          if (message && typeof message === 'object' && 'type' in message
-            && typeof message.type === 'string' && message.type !== 'ball') {
-            if (message.type === 'commentary' || message.type === 'innings-summary') {
-              const event = matchAiEventSchema.safeParse(message);
-              if (event.success && event.data.matchId === matchId) {
-                setAiUpdates(previous => [...previous, event.data].slice(-40));
-              }
-              return;
-            }
-            if (message.type === 'chat') {
-              const event = chatEventSchema.safeParse(message);
-              if (event.success && event.data.matchId === matchId) {
-                const chat = { ...event.data.message, matchId };
-                setChatMessages(previous => mergeChatMessages(previous, [chat]));
-              }
-              return;
-            }
-            const event = predictionEventSchema.safeParse(message);
-            if (event.success && event.data.matchId === matchId) {
-              if (event.data.type === 'leaderboard') setLeaderboard(event.data);
-              if (event.data.type === 'prediction-window') setWindowUpdate(event.data);
-            }
-            return;
-          }
-          const ball = ballEventSchema.parse(message);
-          if (ball.matchId !== matchId) throw new Error('Unexpected match');
-          if (ball.seq <= cursor) return;
-          if (ball.seq !== cursor + 1) throw new Error('Missing delivery');
-          setRecentBalls(previous => [...previous, ball].slice(-12));
-          cursor = ball.seq;
-        } catch {
-          setState('error');
-          connection.close(4000, 'Replay required');
-        }
-      };
-      connection.onerror = () => { if (active) setState('error'); };
-      connection.onclose = () => {
-        clearTimeout(stable);
-        if (!active) return;
-        setState(current => current === 'error' ? current : 'disconnected');
-        const backoff = Math.min(15_000, 500 * 2 ** Math.min(attempts, 5));
-        attempts++;
-        retry = setTimeout(connect, backoff * (0.5 + Math.random() * 0.5));
-      };
+    function schedule() {
+      if (signal.aborted) return;
+      setState(!navigator.onLine || attempts >= 3 ? 'Offline' : 'Reconnecting');
+      clearTimeout(retry);
+      if (!navigator.onLine) return;
+      const delay = Math.min(15_000, 500 * 2 ** Math.min(attempts++, 5));
+      retry = setTimeout(start, delay * (0.75 + Math.random() * 0.25));
     }
 
-    // Deferring the first connection lets StrictMode's setup/cleanup probe cancel it.
-    setRecentBalls([]);
-    setAiUpdates([]);
-    setLeaderboard(null);
-    setWindowUpdate(null);
-    setChatMessages([]);
-    setState(matchId ? 'connecting' : 'disconnected');
-    retry = setTimeout(connect, 0);
-    return () => {
-      active = false;
-      clearTimeout(retry);
-      clearTimeout(stable);
-      socket?.close();
-    };
-  }, [matchId]);
+    async function start() {
+      if (signal.aborted || !navigator.onLine || socket || starting) return;
+      starting = true;
+      setState(attempts ? 'Reconnecting' : 'Connecting');
+      try {
+        if (!snapshot) {
+          const request = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+          const initial = await readMatch(request);
+          const history = initial.latestSeq ? await readBalls(demoMatchId, initial.latestSeq + 1, historySize, request) : [];
+          if (signal.aborted) return;
+          if (initial.latestSeq && history.at(-1)?.seq !== initial.latestSeq) throw new Error('Incomplete match snapshot');
+          snapshot = initial;
+          setMatch(initial);
+          setBalls(history);
+          if (!navigator.onLine) return;
+        }
+        const url = new URL('/ws', location.href);
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+        url.search = new URLSearchParams({ matchId: demoMatchId, since: String(snapshot.latestSeq), ready: '1' }).toString();
+        const connection = new WebSocket(url);
+        socket = connection;
+        let replayReady = false;
+        const reconnect = attempts > 0;
+        deadline = setTimeout(() => connection.close(), 20_000);
+        connection.onmessage = ({ data }) => {
+          if (!snapshot || signal.aborted || socket !== connection) return;
+          try {
+            const message = JSON.parse(String(data));
+            if (message.matchId !== demoMatchId) return;
+            if (message.type === 'ready') {
+              if (message.seq !== snapshot.latestSeq) throw new Error('Replay incomplete');
+              clearTimeout(deadline);
+              if (!replayReady) {
+                replayReady = true;
+                setState('Live');
+                setConnections(count => count + 1);
+                attempts = 0;
+                if (reconnect && snapshot.latestSeq) {
+                  const through = snapshot.latestSeq;
+                  void readBalls(demoMatchId, through + 1, historySize, AbortSignal.any([signal, AbortSignal.timeout(8_000)]))
+                    .then(history => {
+                      if (signal.aborted || socket !== connection) return;
+                      const saved = new Map(history.map(ball => [ball.seq, ball]));
+                      setBalls(current => current.map(ball => {
+                        const updated = saved.get(ball.seq);
+                        return updated ? { ...ball, commentary: updated.commentary ?? ball.commentary,
+                          commentaryState: updated.commentaryState ?? ball.commentaryState } : ball;
+                      }));
+                    }).catch(() => { /* Live events and the last saved commentary remain visible. */ });
+                }
+              }
+              return;
+            }
+            if (message.type === 'ball') {
+              const ball = ballEventSchema.parse(message);
+              if (ball.seq <= snapshot.latestSeq) return;
+              if (ball.seq !== snapshot.latestSeq + 1) throw new Error('Missing delivery');
+              snapshot = applyBall(snapshot, ball);
+              setMatch(snapshot);
+              setBalls(current => [...current, ball].slice(-historySize));
+              return;
+            }
+            const ai = matchAiEventSchema.safeParse(message);
+            if (ai.success) {
+              const event = ai.data;
+              setAiUpdates(current => [...current, event].slice(-150));
+              return;
+            }
+            const chat = chatEventSchema.safeParse(message);
+            if (chat.success) {
+              const entry = { ...chat.data.message, matchId: demoMatchId };
+              setChatMessages(current => mergeChatMessages(current, [entry]));
+              return;
+            }
+            const prediction = predictionEventSchema.safeParse(message);
+            if (prediction.success) {
+              const event = prediction.data;
+              if (event.type === 'leaderboard') setLeaderboard(current => newer(current, event));
+              else setWindowUpdate(current => newer(current, event));
+            }
+          } catch {
+            setState('Reconnecting');
+            connection.close(4000, 'Replay required');
+          }
+        };
+        connection.onerror = () => { if (!signal.aborted) setState('Reconnecting'); };
+        connection.onclose = () => {
+          clearTimeout(deadline);
+          if (socket === connection) socket = undefined;
+          schedule();
+        };
+      } catch {
+        schedule();
+      } finally {
+        starting = false;
+      }
+    }
 
-  return { state, lastBall: recentBalls.at(-1), recentBalls, aiUpdates, leaderboard, windowUpdate, connections, chatMessages };
+    function online() { if (!socket) { clearTimeout(retry); retry = setTimeout(start, 0); } }
+    function offline() { setState('Offline'); clearTimeout(retry); socket?.close(); }
+    window.addEventListener('online', online);
+    window.addEventListener('offline', offline);
+    setMatch(undefined);
+    setBalls([]);
+    setAiUpdates([]);
+    setState(navigator.onLine ? 'Connecting' : 'Offline');
+    online();
+    return () => {
+      lifecycle.abort();
+      clearTimeout(retry);
+      clearTimeout(deadline);
+      socket?.close();
+      window.removeEventListener('online', online);
+      window.removeEventListener('offline', offline);
+    };
+  }, [retryCount]);
+
+  return {
+    state, match, balls, aiUpdates, leaderboard, windowUpdate, connections, chatMessages,
+    retry: retryFeed,
+  };
 }

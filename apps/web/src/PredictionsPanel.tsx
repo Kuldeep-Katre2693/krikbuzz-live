@@ -1,150 +1,121 @@
-import { predictionBuckets, type AuthResponse, type PredictionBucket } from '@krikbuzz/shared';
-import { useState, type FormEvent } from 'react';
+import {
+  predictionBuckets, type BallEvent, type MatchSummary, type Prediction, type PredictionBucket,
+  type PredictionWindow, type SubmitPrediction,
+} from '@krikbuzz/shared';
+import { Check, Crosshair, LockKeyhole } from 'lucide-react';
+import { memo, useRef, useState, type FormEvent } from 'react';
 import { ApiError } from './api';
-import { loginFan } from './predictionApi';
-import { usePredictions } from './usePredictions';
+import { Loading, Notice, PanelHeading, SignInPrompt } from './ui';
 
-type Feed = Parameters<typeof usePredictions>[2];
+type Target = { cycleId: string; innings: number; over: number };
+const targetKey = (target: Target) => `${target.cycleId}/${target.innings}/${target.over}`;
+const bucketLabel = (bucket: PredictionBucket) => bucket.replace('-', '–');
 
-export function PredictionsPanel({ matchId, feed, session, setSession }: {
-  matchId: string;
-  feed: Feed;
-  session?: AuthResponse;
-  setSession: (session?: AuthResponse) => void;
+function PredictionForm({ target, title, cycle, pending, saved, canSubmit, token, onSignIn, lastBall, submit, onFeedback }: {
+  target: Target; title: string; cycle?: number; pending: boolean; saved?: Prediction; canSubmit: boolean;
+  token?: string; onSignIn?: () => void; lastBall?: BallEvent; submit: (input: SubmitPrediction) => Promise<Prediction>;
+  onFeedback: (message: string) => void;
 }) {
-  const token = session?.user.role === 'fan' ? session.token : undefined;
-  const { board, window, own, publicError, privateError, refresh, submit } = usePredictions(matchId, token, feed);
-  const [bucket, setBucket] = useState<PredictionBucket>('0-5');
-  const [signingIn, setSigningIn] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [message, setMessage] = useState('');
-  const [error, setError] = useState('');
-  const [lastSubmittedId, setLastSubmittedId] = useState('');
-  const [preferUpcoming, setPreferUpcoming] = useState(false);
-  const current = window?.target ? { cycleId: window.cycleId, target: window.target } : null;
-  const upcoming = window?.upcomingCycle ?? null;
-  const selection = preferUpcoming ? upcoming ?? current : current ?? upcoming;
-  const target = selection?.target;
-  const targetId = selection ? `${selection.cycleId}/${selection.target.innings}/${selection.target.over}` : '';
-  const predicted = target && (
-    lastSubmittedId === targetId || own?.some(row => (
-      row.cycleId === selection.cycleId && row.innings === target.innings && row.over === target.over
-    ))
-  );
+  const [bucket, setBucket] = useState<PredictionBucket>();
+  const [accepted, setAccepted] = useState<Prediction>();
+  const [busy, setBusy] = useState(false);
+  const [rejected, setRejected] = useState(false);
+  const submitting = useRef(false);
+  const pick = saved ?? accepted;
+  const started = lastBall?.cycleId === target.cycleId && (lastBall.innings > target.innings ||
+    (lastBall.innings === target.innings && lastBall.over >= target.over));
+  const locked = Boolean(started || rejected);
+  const available = canSubmit && !locked && !pick;
 
-  async function signIn(event: FormEvent<HTMLFormElement>) {
+  async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setSigningIn(true);
-    setError('');
+    if (!token || !available || !bucket || submitting.current) return;
+    submitting.current = true;
+    setBusy(true);
+    onFeedback('');
     try {
-      setSession(await loginFan({ email: String(form.get('email')), password: String(form.get('password')) }));
+      setAccepted(await submit({ ...target, bucket }));
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Unable to sign in.');
+      if (failure instanceof ApiError && (failure.status === 409 || failure.status === 400)) {
+        setRejected(true);
+        onFeedback(/already/i.test(failure.message) ? 'You already have a prediction for this over.' : 'This window just locked. Choose an open over.');
+      } else {
+        onFeedback(failure instanceof ApiError && failure.status === 401 ? 'Your session expired. Sign in again.' : 'Could not save your prediction. Try again.');
+      }
     } finally {
-      setSigningIn(false);
+      submitting.current = false;
+      setBusy(false);
     }
   }
 
-  async function predict(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selection || !token || !own || predicted || submitting) return;
-    setSubmitting(true);
-    setError('');
-    setMessage('');
-    try {
-      const { target, cycleId } = selection;
-      await submit({ ...target, bucket, cycleId });
-      setLastSubmittedId(targetId);
-      setMessage(selection === upcoming ? 'Prediction saved for the next cycle’s opening over.'
-        : `Prediction saved for innings ${target.innings}, over ${target.over}.`);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Unable to submit prediction.');
-      if (failure instanceof ApiError && failure.status === 401) setSession(undefined);
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <>
-      <section aria-labelledby="predictions-heading">
-        <h2 id="predictions-heading">Predictions</h2>
-        {publicError && <p>{publicError} <button onClick={refresh}>Retry</button></p>}
-        {current && upcoming ? (
-          <label>Over to predict{' '}
-            <select value={preferUpcoming ? 'upcoming' : 'current'} disabled={submitting}
-              onChange={event => setPreferUpcoming(event.target.value === 'upcoming')}>
-              <option value="current">Current cycle · innings {current.target.innings}, over {current.target.over}</option>
-              <option value="upcoming">Next cycle · opening over</option>
-            </select>
-          </label>
-        ) : (
-          <p>{upcoming ? 'The next cycle’s opening over is open for predictions.'
-            : current ? `Innings ${current.target.innings}, over ${current.target.over} is open for predictions.`
-              : window ? 'Predictions are locked until the next window opens.'
-                : publicError ? 'Prediction window unavailable.' : 'Loading prediction window…'}</p>
-        )}
-        {session ? (
-          <p>{session.user.name}{token ? '' : ' (predictions require a fan account)'}{' '}
-            <button onClick={() => {
-              setSession(undefined);
-              setLastSubmittedId('');
-              setMessage('');
-              setError('');
-            }}>Sign out</button>
-          </p>
-        ) : (
-          <form onSubmit={signIn}>
-            <label>Email <input name="email" type="email" autoComplete="email" required /></label>
-            <label>Password <input name="password" type="password" autoComplete="current-password" required /></label>
-            <button disabled={signingIn}>{signingIn ? 'Signing in…' : 'Sign in to predict'}</button>
-          </form>
-        )}
-        {token && privateError && <p role="alert">{privateError} <button onClick={refresh}>Retry</button></p>}
-        {token && !own && !privateError && <p>Loading your predictions…</p>}
-        {token && target && (predicted ? <p>Prediction submitted.</p> : (
-          <form onSubmit={predict}>
-            <fieldset disabled={submitting || !own || Boolean(privateError)}>
-              <legend>Runs in the over</legend>
-              {predictionBuckets.map(choice => (
-                <label key={choice}>
-                  <input type="radio" name="bucket" value={choice} checked={bucket === choice}
-                    onChange={() => setBucket(choice)} /> {choice}
-                </label>
-              ))}
-              <button>{submitting ? 'Submitting…' : 'Submit prediction'}</button>
-            </fieldset>
-          </form>
-        ))}
-        {error && <p role="alert">{error}</p>}
-        {message && <p aria-live="polite">{message}</p>}
-        {own && own.length > 0 && (
-          <ul aria-label="Recent predictions">
-            {own.slice(0, 5).map(row => (
-              <li key={row.id}>
-                Innings {row.innings}, over {row.over} · {row.bucket} ·{' '}
-                {row.status === 'SETTLED' ? `${row.actualRuns} runs, ${row.points} points` : row.status.toLowerCase()}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section aria-labelledby="leaderboard-heading">
-        <h2 id="leaderboard-heading">Leaderboard</h2>
-        {!board ? <p>{publicError ? 'Leaderboard unavailable.' : 'Loading leaderboard…'}</p>
-          : board.leaderboard.length === 0 ? <p>No settled predictions yet.</p> : (
-            <table>
-              <thead><tr><th>Rank</th><th>Fan</th><th>Points</th><th>Settled</th><th>Exact</th></tr></thead>
-              <tbody>{board.leaderboard.map(row => (
-                <tr key={row.userId}>
-                  <td>{row.rank}</td><th scope="row">{row.name}</th><td>{row.totalPoints}</td>
-                  <td>{row.settledPredictions}</td><td>{row.exactPredictions}</td>
-                </tr>
-              ))}</tbody>
-            </table>
-          )}
-      </section>
-    </>
-  );
+  return <form className="prediction-form" onSubmit={send}>
+    <div className="prediction-window">
+      <div><h3>{title}</h3><p>{cycle === undefined ? '' : `Cycle ${cycle} · `}Innings {target.innings} · Over {target.over}</p></div>
+      <span className={`status-pill ${pick || (!locked && canSubmit) ? 'tone-positive' : ''}`}>
+        {pick ? <><Check size={13} /> Pick saved</> : locked ? <><LockKeyhole size={13} /> Locked</> : canSubmit ? 'Open' : 'Syncing'}
+      </span>
+    </div>
+    <fieldset disabled={busy || Boolean(pick) || !available}>
+      <legend>Runs in the over</legend>
+      <div className="buckets">{predictionBuckets.map(value => <label className={(pick?.bucket ?? bucket) === value ? 'bucket selected' : 'bucket'} key={value}>
+        <input type="radio" name={targetKey(target)} value={value} checked={(pick?.bucket ?? bucket) === value}
+          onChange={() => setBucket(value)} />
+        <strong>{bucketLabel(value)}</strong><span>runs</span>
+      </label>)}</div>
+    </fieldset>
+    {pick ? <p className="pick-result" role="status">{pick.status === 'SETTLED'
+      ? `${pick.actualRuns} actual runs · +${pick.points} points`
+      : pick.status === 'CANCELLED' ? 'Cancelled · Over did not start' : 'Prediction accepted · Awaiting settlement'}</p>
+      : token && <button className="button button-primary full-width" disabled={!available || !bucket || busy || pending}>
+        {busy ? 'Submitting…' : locked ? 'Over locked' : 'Submit prediction'}
+      </button>}
+    {!token && <SignInPrompt onSignIn={onSignIn} action="Sign in to place your pick." />}
+  </form>;
 }
+
+export const PredictionsPanel = memo(function PredictionsPanel({
+  snapshot, own, token, lastBall, match, live, windowError, privateError, retry, submit, onSignIn, compact,
+}: {
+  snapshot: PredictionWindow | null; own?: Prediction[]; token?: string; lastBall?: BallEvent; match?: MatchSummary;
+  live: boolean; windowError: boolean; privateError: boolean; retry: () => void; submit: (input: SubmitPrediction) => Promise<Prediction>;
+  onSignIn?: () => void; compact?: boolean;
+}) {
+  const id = compact ? 'quick-pick-title' : 'predictions-title';
+  const [feedback, setFeedback] = useState('');
+  const targets: { target: Target; title: string; cycle?: number }[] = [];
+  if (snapshot?.target) targets.push({ target: { ...snapshot.target, cycleId: snapshot.cycleId },
+    title: snapshot.target.over === 1 && snapshot.target.innings === 2 ? 'Chase opener' : 'Next eligible over',
+    cycle: match?.cycle.id === snapshot.cycleId ? match.cycle.number : undefined });
+  if (snapshot?.upcomingCycle) targets.push({ target: { ...snapshot.upcomingCycle.target, cycleId: snapshot.upcomingCycle.cycleId },
+    title: 'Next cycle opener', cycle: match?.cycle.id === snapshot.cycleId ? match.cycle.number + 1 : undefined });
+  const canSubmit = live && Boolean(match && snapshot && snapshot.asOfBallSeq <= match.latestSeq &&
+    (snapshot.cycleId === match.cycle.id || snapshot.upcomingCycle?.cycleId === match.cycle.id));
+
+  return <section className="panel" aria-labelledby={id}>
+    <PanelHeading id={id} icon={<Crosshair size={20} />} title={compact ? 'Over predictions' : 'Predictions'}
+      detail="Pick a runs range before the over starts." />
+    <div className="panel-body">
+      {windowError && <Notice error retry={retry}>Could not refresh the prediction window.</Notice>}
+      {privateError && <Notice error retry={retry}>Could not load your picks. Sign in again if your session expired.</Notice>}
+      {!snapshot && !windowError && <Loading label="Loading prediction window" />}
+      {snapshot && targets.length === 0 && <Notice><LockKeyhole size={15} /> Picks are locked for this cycle. Check back for the next opening over.</Notice>}
+      {targets.slice(0, compact ? 1 : undefined).map(item => <PredictionForm key={`${targetKey(item.target)}:${Boolean(token)}`}
+        {...item} lastBall={lastBall} canSubmit={canSubmit} token={token} onSignIn={onSignIn}
+        pending={Boolean(token && !own && !privateError)} saved={own?.find(pick => targetKey(pick) === targetKey(item.target))}
+        submit={submit} onFeedback={setFeedback} />)}
+      {feedback && token && <Notice error>{feedback}</Notice>}
+      <p className="points-note"><strong>10 points</strong> for an exact pick <span>·</span> <strong>3 points</strong> for an adjacent range</p>
+    </div>
+    {!compact && token && <div className="panel-body pick-history">
+      <h3>Your predictions</h3>
+      {!own && !privateError && <Loading label="Loading your predictions" />}
+      {own?.length === 0 && <p className="muted">Your submitted picks will appear here.</p>}
+      {own && own.length > 0 && <ul className="prediction-history">{own.map(pick => (
+        <li key={pick.id}>
+          <span><strong>Innings {pick.innings} · Over {pick.over}</strong><small>{bucketLabel(pick.bucket)} runs picked · {new Date(pick.createdAt).toLocaleDateString()}</small></span>
+          <span>{pick.status === 'PENDING' ? 'Pending settlement' : pick.status === 'CANCELLED' ? 'Cancelled' : `${pick.actualRuns} runs · +${pick.points} pts`}</span>
+        </li>
+      ))}</ul>}
+    </div>}
+  </section>;
+});

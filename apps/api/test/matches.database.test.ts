@@ -161,6 +161,29 @@ describe.skipIf(!databaseUrl)('PostgreSQL matches integration', () => {
     },
   );
 
+  test('returns bounded recent history in ascending order with exclusive paging', async () => {
+    const recent = await client.get(`${ballsPath}?limit=2`).expect(200);
+    expect(recent.body.balls.map((ball: BallEvent) => ball.seq)).toEqual([5, 6]);
+    expect(recent.body.balls[0].commentaryState).toBe('pending');
+    const previous = await client.get(`${ballsPath}?since=1&before=5&limit=2`).expect(200);
+    expect(previous.body.balls.map((ball: BallEvent) => ball.seq)).toEqual([3, 4]);
+    await client.get(`${ballsPath}?before=6`).expect(400);
+    await client.get(`${ballsPath}?limit=101`).expect(400);
+    await client.get('/api/matches/unknown/balls?limit=2').expect(404);
+  });
+
+  test('scorecard counts batting and bowling facts through one snapshot revision', async () => {
+    const { body } = await client.get('/api/matches/demo/scorecard').expect(200);
+    expect(body.asOfBallSeq).toBe(6);
+    expect(body.innings).toEqual([expect.objectContaining({
+      number: 1, completed: false, battingTeam: { id: 'nagpur-strikers', name: 'Nagpur Strikers' },
+      batting: [expect.objectContaining({ name: 'Arin Deshmane', runs: 2, faced: 4, fours: 0, sixes: 0, out: false }),
+        expect.objectContaining({ name: 'Kavi Nerulkar', runs: 2, faced: 2, fours: 0, sixes: 0, out: false })],
+      bowling: [expect.objectContaining({ legalBalls: 6, runs: 4, wickets: 0 })],
+    })]);
+    await client.get('/api/matches/unknown/scorecard').expect(404);
+  });
+
   test('returns 404 for an unknown match on replay and authorized simulation', async () => {
     await client.get('/api/matches/unknown/balls').expect(404);
     await client.post('/api/matches/unknown/simulate').auth(adminToken, { type: 'bearer' }).expect(404);
@@ -176,7 +199,10 @@ describe.skipIf(!databaseUrl)('PostgreSQL matches integration', () => {
     outcome = { kind: 'legal', runs: 6 };
     const chase = await matches.simulate('demo');
     expect(chase).toMatchObject({ innings: 2, cycleId: finalFirst!.cycleId, seq: finalFirst!.seq + 1 });
-    expect((await matches.list())[0]).toMatchObject({ target: finalFirst!.score.runs + 1, status: 'completed' });
+    expect((await matches.list())[0]).toMatchObject({ target: finalFirst!.score.runs + 1, status: 'completed', firstInningsScore: finalFirst!.score });
+    const card = await client.get('/api/matches/demo/scorecard').expect(200);
+    expect(card.body.innings.map((inning: { number: number }) => inning.number)).toEqual([1, 2]);
+    expect(card.body.innings[0].batting.filter((entry: { out: boolean }) => entry.out)).toHaveLength(10);
 
     outcome = { kind: 'wide' };
     const next = await matches.simulate('demo');

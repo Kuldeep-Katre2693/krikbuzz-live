@@ -218,6 +218,7 @@ describe.skipIf(!databaseUrl)('WebSocket integration with PostgreSQL', () => {
       }
       return balls;
     });
+
     try {
       const fan = await connect(cursor);
       await entered.reached;
@@ -233,6 +234,23 @@ describe.skipIf(!databaseUrl)('WebSocket integration with PostgreSQL', () => {
       replay.mockRestore();
     }
   }, 45_000);
+
+  test('opt-in viewers receive the ready marker after ordered replay and before live deliveries', async () => {
+    const cursor = await latest();
+    await simulate();
+    await simulate();
+    const socket = new WebSocket(`${server.url}/ws?matchId=demo&since=${cursor}&ready=1`);
+    clients.add(socket);
+    const received: { type: string; matchId: string; seq: number }[] = [];
+    socket.on('message', data => { received.push(JSON.parse(data.toString())); });
+    await vi.waitFor(() => expect(received).toHaveLength(3));
+    expect(received.map(({ type, seq }) => [type, seq])).toEqual([
+      ['ball', cursor + 1], ['ball', cursor + 2], ['ready', cursor + 2],
+    ]);
+    expect(received[2]).toEqual({ type: 'ready', matchId: 'demo', seq: cursor + 2 });
+    await simulate();
+    await vi.waitFor(() => expect(received[3]).toMatchObject({ type: 'ball', seq: cursor + 3 }));
+  });
 
   test('uses PostgreSQL to fill an out-of-order publication gap during concurrent simulation', async () => {
     const cursor = await latest();

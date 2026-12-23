@@ -1,6 +1,6 @@
-import { oversPerInnings, type CricketScore, type ExtraType } from '@krikbuzz/shared';
+import { ballsPerOver, formatOvers, oversPerInnings, type CricketScore, type ExtraType } from '@krikbuzz/shared';
 
-export const ballsPerOver = 6;
+export { ballsPerOver };
 const maxLegalBalls = oversPerInnings * ballsPerOver;
 const maxWickets = 10;
 
@@ -26,7 +26,7 @@ interface InningsState {
 export function cricketScore(runs: number, wickets: number, legalBalls: number): CricketScore {
   return {
     runs, wickets, legalBalls,
-    overs: `${Math.floor(legalBalls / ballsPerOver)}.${legalBalls % ballsPerOver}`,
+    overs: formatOvers(legalBalls),
     runRate: legalBalls === 0 ? 0 : Math.round(runs * 600 / legalBalls) / 100,
   };
 }

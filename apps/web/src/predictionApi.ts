@@ -1,8 +1,8 @@
 import {
-  authResponseSchema, leaderboardSchema, ownPredictionsSchema, predictionResponseSchema, predictionWindowSchema,
-  type Login, type SubmitPrediction,
+  leaderboardSchema, ownPredictionsSchema, predictionResponseSchema, predictionWindowSchema,
+  type SubmitPrediction,
 } from '@krikbuzz/shared';
-import { api, authorization, matchPath } from './api';
+import { api, authorization, matchPath, postJson } from './api';
 
 export async function readLeaderboard(id: string, signal?: AbortSignal) {
   return leaderboardSchema.parse(await api(`${matchPath(id)}/leaderboard`, { signal }));
@@ -19,14 +19,5 @@ export async function readOwnPredictions(id: string, token: string, signal?: Abo
 }
 
 export async function submitPrediction(id: string, token: string, input: SubmitPrediction) {
-  return predictionResponseSchema.parse(await api(`${matchPath(id)}/predictions`, {
-    method: 'POST', headers: { ...authorization(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-  }));
-}
-
-export async function loginFan(details: Login) {
-  return authResponseSchema.parse(await api('/api/auth/login', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(details),
-  }));
+  return predictionResponseSchema.parse(await postJson(`${matchPath(id)}/predictions`, input, token));
 }

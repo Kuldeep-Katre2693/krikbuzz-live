@@ -1,8 +1,6 @@
 # Krikbuzz Live
 
-Krikbuzz Live is a real-time cricket match centre being built for a full-stack developer evaluation. The Express API serves authentication, live demo match data, predictions, standings, and moderated fan chat. The React development page shows the feed and lets fans sign in, predict, and chat.
-
-React and Vite use a relative `/api/health` URL, proxied to Express in development. The shared TypeScript workspace defines the health and auth contracts. Express uses Prisma and Neon PostgreSQL for accounts.
+Krikbuzz Live is a responsive cricket match centre for an always-running simulated T20 match. The React app shows live scores and scorecards and lets fans predict over totals, chat and ask questions about the match. The Express API serves persisted match data from PostgreSQL and streams deliveries over a single WebSocket per viewer.
 
 ## Prerequisites
 
@@ -256,6 +254,33 @@ The mixed run accepted 15 predictions, rejected 15 duplicates, and published cor
 
 An earlier mixed run measured a 3217.47 ms delivery interval. Combining the automatic slot check and sequence allocation removed a database round trip. The next run still had a 3170.25 ms interval with 930.64 ms spent before the transaction callback. Reserving one connection for automatic simulation brought the measured maximum to 2690.33 ms at the same 2300 ms setting. This isolates local pool contention and does not guarantee a fixed interval across remote database outages.
 
+## Match centre
+
+Open the Vite app to watch the simulated T20 match. **Match** shows the scoreboard, recent balls and the ball-by-ball feed. **Scorecard** shows batting and bowling for both innings of the current cycle. **Predict**, **Standings**, **Chat** and **Match AI** open the fan features. Viewers can follow the match and read chat, standings and highlights publicly. A fan account is required to submit a pick, send a message or ask a question.
+
+The React and TypeScript app uses feature components under `apps/web/src`, shared runtime contracts in `packages/shared`, and one native WebSocket for the whole page. The scoreboard sits above the section navigation. Mobile keeps the team scores and match transitions visible in a compact header on secondary screens. Desktop adds predictions and fan links alongside the match feed. Keyboard users can use the skip link, native radio controls, and the sign-in dialog with Escape and focus return. Delivery labels include text for wickets and extras, and the screen reader announces connection states without announcing each ball.
+
+The browser first loads a match snapshot and up to 60 deliveries ending at that snapshot’s sequence. It then subscribes from that sequence and applies each missing ball in order. During an interruption it keeps the last score visible and reconnects with capped exponential backoff. The feed becomes **Live** after the server finishes replay. Reconnect also refreshes prediction windows, personal picks, standings, AI history and chat history while preserving newer realtime updates. Ball and chat history can be paged, and the browser keeps a bounded number of entries. Account sessions are held in memory and end on refresh or sign-out.
+
+AI may be pending or unavailable as the configured Groq quota is exhausted. The ball feed always shows factual delivery text. Generated commentary and three-highlight summaries are explicitly labelled. Ask returns answers from stored match facts or an unavailable message. Chat requires successful moderation before a message appears.
+
+### Screenshots
+
+- [Mobile match centre](docs/screenshots/mobile-match.png) and [desktop match centre](docs/screenshots/desktop-match.png)
+- [Mobile predictions](docs/screenshots/mobile-predictions.png) and [leaderboard](docs/screenshots/leaderboard.png)
+- [Fan chat](docs/screenshots/fan-chat.png), [Ask the Match](docs/screenshots/ask-the-match.png) and [sign-in](docs/screenshots/authentication.png)
+
+The screenshots use the disposable browser fixture with fictional names, deliveries and deterministic AI responses.
+
+### Frontend API additions
+
+| Request | Behavior |
+| --- | --- |
+| `GET /api/matches/demo/scorecard` | Returns `{cycleId, asOfBallSeq, innings}` for the current cycle, with batting and bowling rows derived from persisted deliveries. It includes completed innings of that cycle. The UI refreshes after each completed over, on innings changes, on reconnect and on demand. |
+| `GET /api/matches/demo/balls?limit=60&before=101` | Returns at most 60 of the most recent deliveries below sequence 101, in ascending sequence order. `limit` accepts 1–100, `before` is optional and exclusive, and `since` can still restrict the lower bound. The response remains `{balls:[...]}`. The original `since` request without pagination still returns every later delivery. |
+| `GET /api/matches` | Adds `firstInningsScore` during a chase, including after the result, so both scores are available on first load. |
+| `WS /ws?matchId=demo&since=<seq>&ready=1` | Opts in to a `{type:"ready",matchId:"demo",seq}` message after replay catches up. Viewers using the original subscription parameters keep their existing replay behavior. Availability events report AI retry or failure states as `commentary-unavailable` and `innings-summary-unavailable`. |
+
 ## Development
 
 ```powershell
@@ -276,6 +301,15 @@ npm.cmd run prisma:validate
 
 To include the live PostgreSQL tests, set `TEST_DATABASE_URL` to a migrated test database and run `npm.cmd run test`. If you use a pooled URL for test requests, set `TEST_DATABASE_URL_UNPOOLED` to the direct URL for the same database. The database role needs permission to create schemas. The auth suite cleans up its fixture accounts. The match, WebSocket, prediction, and chat suites apply migrations in fresh test schemas and remove them after the run. Unit and in-memory API tests run without a database URL.
 
+Run the frontend tests with Playwright. Install its Chromium browser once or set `PLAYWRIGHT_EXECUTABLE_PATH` to a local Chromium-compatible browser. The mocked suite uses deterministic REST and WebSocket fixtures. The integration suite starts an Express API, applies migrations in a fresh schema in the supplied disposable PostgreSQL database, and writes the screenshots under `docs/screenshots`. It uses deterministic provider responses and consumes no Groq quota.
+
+```powershell
+npx.cmd playwright install chromium
+npm.cmd run test:web
+$env:WEB_E2E_DATABASE_URL = '<disposable PostgreSQL connection URL>'
+npm.cmd run test:e2e
+```
+
 Phase 5 stabilization passed 120 tests on isolated Neon with zero skips. Typecheck, build, lint, Prisma validation, and `git diff --check` passed. The Phase 5 migration was applied to the configured Neon development database with Prisma Migrate. The development migration history shows all three migrations applied and the schema diff is empty.
 
 Phase 6 passed 149 tests on local PostgreSQL and 149 on isolated Neon, with zero skips. Typecheck, build, lint, Prisma validation, and `git diff --check` passed. Prisma Migrate applied `20261222160000_create_fan_chat` to the configured Neon development database and reports all four migrations applied with no schema drift there or in the test databases. A headless Chrome smoke test with fake moderation confirmed approved submission, escaped text, a live message from another fan, deduplication, and the blocked-message error.
@@ -292,4 +326,4 @@ The build produces compiled JavaScript for the API and shared package and static
 
 ## Status and roadmap
 
-Phase 7 adds durable asynchronous commentary, grounded Ask the Match, and three-highlight innings summaries. Phase 8 covers frontend integration and product polish.
+Phase 8 adds the responsive match centre, scorecard, fan interactions and browser verification. Deployment is Phase 9.

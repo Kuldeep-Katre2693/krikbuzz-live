@@ -11,7 +11,7 @@ const pendingStatuses = ['PENDING', 'PROCESSING', 'RETRY'] as const;
 const jobOutput = { status: true, generatedAt: true, lines: true } as const;
 type JobOutput = Pick<AiJob, keyof typeof jobOutput>;
 
-function state(job: JobOutput | null) {
+export function commentaryAvailability(job: JobOutput | null): MatchAiSnapshot['commentary'][number]['state'] {
   if (job?.status === 'COMPLETED') return 'complete';
   return job?.status === 'UNAVAILABLE' || job?.status === 'RETRY' ? 'unavailable' : 'pending';
 }
@@ -49,11 +49,11 @@ export function createAiHistory(prisma: PrismaClient) {
     ]);
     return {
       commentary: balls.map(ball => ({
-        ballSeq: ball.seq, state: state(ball.commentaryJob), result: commentaryResult(matchId, ball.seq, ball.commentaryJob),
+        ballSeq: ball.seq, state: commentaryAvailability(ball.commentaryJob), result: commentaryResult(matchId, ball.seq, ball.commentaryJob),
       })),
       summaries: innings.map(entry => {
         const labels = { matchId, cycleId: entry.cycle.id, cycleNumber: entry.cycle.number, innings: entry.number };
-        return { ...labels, state: state(entry.summaryJob), result: summaryResult(labels, entry.summaryJob) };
+        return { ...labels, state: commentaryAvailability(entry.summaryJob), result: summaryResult(labels, entry.summaryJob) };
       }),
     };
   };
@@ -95,11 +95,11 @@ export function createAiWorker(prisma: PrismaClient, ai: MatchAi, options: {
     if (!job) return { processed: false, waitMs: 500 };
     const owned = { id: job.id, leaseToken, status: 'PROCESSING' as const };
     let event: MatchAiEvent | undefined;
+    let delivery: { matchId: string; seq: number } | undefined;
+    let innings: { matchId: string; cycleId: string; cycleNumber: number; innings: number } | undefined;
     const started = performance.now();
     try {
       let lines: string[];
-      let delivery: { matchId: string; seq: number } | undefined;
-      let innings: { matchId: string; cycleId: string; cycleNumber: number; innings: number } | undefined;
       if (job.ballId) {
         const ball = await prisma.ball.findUniqueOrThrow({
           where: { id: job.ballId },
@@ -108,13 +108,13 @@ export function createAiWorker(prisma: PrismaClient, ai: MatchAi, options: {
             scoreRuns: true, scoreWickets: true, batter: { select: { name: true } }, bowler: { select: { name: true } },
           },
         });
-        lines = [await ai.commentary({ ...ball, batter: ball.batter.name, bowler: ball.bowler.name })];
         delivery = ball;
+        lines = [await ai.commentary({ ...ball, batter: ball.batter.name, bowler: ball.bowler.name })];
       } else {
         const facts = await stats.summaryFacts(job.inningsId!);
-        lines = await ai.summary({ total: facts.total, batting: facts.batting, bowling: facts.bowling });
         const cycle = facts.innings.cycle;
         innings = { matchId: cycle.matchId, cycleId: cycle.id, cycleNumber: cycle.number, innings: facts.innings.number };
+        lines = await ai.summary({ total: facts.total, batting: facts.batting, bowling: facts.bowling });
       }
       const generatedAt = new Date(clock());
       const output = { status: 'COMPLETED' as const, generatedAt, lines };
@@ -136,7 +136,7 @@ export function createAiWorker(prisma: PrismaClient, ai: MatchAi, options: {
       const delay = Math.max(backoff, failure?.retryMs ?? (failure?.status === 429 ? 60_000 : 0));
       const errorCategory = failure?.status ? `http_${failure.status}` : failure?.kind ?? 'job_error';
       const terminal = failure?.kind === 'invalid_output' && job.attempts >= 4;
-      await prisma.aiJob.updateMany({
+      const result = await prisma.aiJob.updateMany({
         where: owned,
         data: {
           status: terminal ? 'UNAVAILABLE' : 'RETRY', leaseToken: null, lastError: errorCategory,
@@ -144,7 +144,9 @@ export function createAiWorker(prisma: PrismaClient, ai: MatchAi, options: {
           ...(capacity && { attempts: { decrement: 1 } }),
         },
       });
-      return { processed: true, waitMs: 0 };
+      event = !result.count ? undefined : delivery
+        ? { type: 'commentary-unavailable', matchId: delivery.matchId, ballSeq: delivery.seq }
+        : innings && { type: 'innings-summary-unavailable', ...innings };
     } finally {
       const elapsed = performance.now() - started;
       metrics.generationMs += elapsed;

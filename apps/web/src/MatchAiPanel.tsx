@@ -1,136 +1,151 @@
 import {
-  askAnswerSchema, matchAiSnapshotSchema, type BallEvent, type MatchAiEvent, type MatchAiSnapshot,
+  askAnswerSchema, matchAiSnapshotSchema, type MatchAiEvent, type MatchAiSnapshot,
 } from '@krikbuzz/shared';
-import { useEffect, useState, type FormEvent } from 'react';
-import { api, ApiError, authorization, matchPath } from './api';
+import { ChevronLeft, ChevronRight, Sparkles, WandSparkles } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { api, ApiError, matchPath, postJson, retryHint } from './api';
+import { Loading, Notice, PanelHeading, SignInPrompt } from './ui';
 
-function deliveryText(ball: BallEvent) {
-  const delivery = ball.isWicket ? `${ball.bowler.name} bowls ${ball.batter.name}`
-    : ball.extraType === 'wide' ? `Wide from ${ball.bowler.name}`
-      : ball.extraType === 'no_ball' ? `No-ball from ${ball.bowler.name}, ${ball.runsOffBat} off the bat`
-        : `${ball.batter.name} scores ${ball.runsOffBat} off ${ball.bowler.name}`;
-  return `${delivery}. Score ${ball.score.runs}/${ball.score.wickets} after ${ball.score.overs} overs.`;
+const examples = ['Who is the top scorer?', 'What is the current run rate?', 'Who has taken the most wickets?'];
+
+export function useMatchAi(matchId: string, connections: number, updates: MatchAiEvent[], completedInnings: string) {
+  const [snapshot, setSnapshot] = useState<MatchAiSnapshot>();
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void readAi(matchId, controller.signal).then(data => {
+      if (!controller.signal.aborted) { setSnapshot(data); setError(false); }
+    }).catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, [matchId, connections, completedInnings, retry]);
+
+  const data = useMemo(() => {
+    const commentary = new Map(snapshot?.commentary.map(item => [item.ballSeq, item]));
+    const summaries = new Map(snapshot?.summaries.map(item => [`${item.cycleId}/${item.innings}`, item]));
+    for (const update of updates) {
+      if (update.type === 'commentary' || update.type === 'commentary-unavailable') {
+        if (update.type === 'commentary') commentary.set(update.ballSeq, { ballSeq: update.ballSeq, state: 'complete', result: update });
+        else if (!commentary.get(update.ballSeq)?.result) commentary.set(update.ballSeq, { ballSeq: update.ballSeq, state: 'unavailable', result: null });
+      } else {
+        const key = `${update.cycleId}/${update.innings}`;
+        if (update.type === 'innings-summary') summaries.set(key, { ...update, state: 'complete', result: update });
+        else if (!summaries.get(key)?.result) summaries.set(key, { ...update, state: 'unavailable', result: null });
+      }
+    }
+    return { commentary, summaries: [...summaries.values()].sort((a, b) => b.cycleNumber - a.cycleNumber || b.innings - a.innings).slice(0, 10) };
+  }, [snapshot, updates]);
+  return { ...data, loading: !snapshot && !error, error, retry: () => setRetry(value => value + 1) };
 }
 
-const examples = [
-  'Who is the top scorer?', 'What is the current run rate?', 'How many runs are needed?', 'Who has taken the most wickets?',
-];
+async function readAi(matchId: string, signal: AbortSignal, cycle?: number) {
+  return matchAiSnapshotSchema.parse(await api(`${matchPath(matchId)}/ai${cycle === undefined ? '' : `?cycle=${cycle}`}`, { signal }));
+}
 
-export function MatchAiPanel({ matchId, token, balls, updates, connections }: {
-  matchId: string; token?: string; balls: BallEvent[]; updates: MatchAiEvent[]; connections: number;
+export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase }: {
+  matchId: string; token?: string; onSignIn?: () => void; chase: boolean;
 }) {
-  const [snapshot, setSnapshot] = useState<MatchAiSnapshot>();
-  const [snapshotError, setSnapshotError] = useState(false);
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
   const [error, setError] = useState('');
   const [asking, setAsking] = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let inFlight = false;
-    async function refresh() {
-      if (inFlight || controller.signal.aborted) return;
-      inFlight = true;
-      try {
-        const data = matchAiSnapshotSchema.parse(await api(`${matchPath(matchId)}/ai`, { signal: controller.signal }));
-        if (!controller.signal.aborted) {
-          setSnapshot(data);
-          setSnapshotError(false);
-        }
-      } catch {
-        if (!controller.signal.aborted) setSnapshotError(true);
-      } finally {
-        inFlight = false;
-      }
-    }
-    void refresh();
-    const timer = setInterval(() => { void refresh(); }, 10_000);
-    return () => { clearInterval(timer); controller.abort(); };
-  }, [matchId, connections]);
-
-  const commentary = new Map(snapshot?.commentary.map(item => [item.ballSeq, item]));
-  const summaries = new Map(snapshot?.summaries.map(item => [`${item.cycleId}/${item.innings}`, item]));
-  for (const update of updates) {
-    if (update.type === 'commentary') {
-      commentary.set(update.ballSeq, { ballSeq: update.ballSeq, state: 'complete', result: update });
-    } else {
-      summaries.set(`${update.cycleId}/${update.innings}`, { ...update, state: 'complete', result: update });
-    }
-  }
-  const recentSummaries = [...summaries.values()].sort((a, b) => b.cycleNumber - a.cycleNumber || b.innings - a.innings).slice(0, 10);
+  const request = useRef<AbortController | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => () => request.current?.abort(), []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!token || asking || !question.trim()) return;
+    if (!token || request.current || !question.trim()) return;
+    const controller = new AbortController();
+    request.current = controller;
     setAsking(true);
     setAnswer('');
     setError('');
     try {
-      const result = askAnswerSchema.parse(await api(`${matchPath(matchId)}/ask`, {
-        method: 'POST', headers: { ...authorization(token), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question }),
-      }));
-      setAnswer(result.answer);
+      const result = askAnswerSchema.parse(await postJson(`${matchPath(matchId)}/ask`, { question }, token, controller.signal));
+      if (!controller.signal.aborted) setAnswer(result.answer);
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 429) {
-        setError(`Question limit reached. Try again in ${failure.retryAfterSeconds ?? 60} seconds.`);
-      } else if (failure instanceof ApiError && failure.status === 401) {
-        setError('Sign in again to ask a question.');
-      } else {
-        setError(failure instanceof ApiError ? failure.message : 'Unable to answer right now.');
-      }
+      if (controller.signal.aborted) return;
+      if (failure instanceof ApiError && failure.status === 429) setError(`Question limit reached. ${retryHint(failure)}`);
+      else if (failure instanceof ApiError && failure.status === 503) setError(`Ask the Match is temporarily unavailable. ${retryHint(failure)}`);
+      else if (failure instanceof ApiError && failure.status === 401) setError('Your session expired. Sign in again to ask.');
+      else setError('Could not answer your question. Try again.');
     } finally {
-      setAsking(false);
+      request.current = null;
+      if (!controller.signal.aborted) setAsking(false);
     }
   }
 
-  return (
-    <>
-      <section aria-labelledby="ball-commentary-heading">
-        <h2 id="ball-commentary-heading">Recent deliveries</h2>
-        {snapshotError && <p>Unable to refresh saved AI updates.</p>}
-        {!balls.length && <p>Waiting for the first delivery.</p>}
-        <ol aria-label="Recent deliveries">
-          {[...balls].reverse().map(ball => {
-            const saved = commentary.get(ball.seq);
-            const result = saved?.result ?? ball.commentary;
-            return (
-              <li key={ball.seq}>
-                <p>#{ball.seq} {deliveryText(ball)}</p>
-                <p>{result ? `AI commentary — ${result.text}` : saved?.state === 'unavailable'
-                  ? 'AI commentary unavailable.' : 'AI commentary pending.'}</p>
-              </li>
-            );
-          })}
-        </ol>
-      </section>
-      <section aria-labelledby="match-ask-heading">
-        <h2 id="match-ask-heading">Ask the Match</h2>
-        {token ? (
-          <>
-            <form onSubmit={submit}>
-              <label htmlFor="match-question">Question</label>
-              <input id="match-question" maxLength={300} value={question} onChange={event => setQuestion(event.target.value)} />
-              <button disabled={asking || !question.trim()}>{asking ? 'Checking match data…' : 'Ask'}</button>
-            </form>
-            <ul>{examples.map(example => <li key={example}><button type="button" onClick={() => setQuestion(example)}>{example}</button></li>)}</ul>
-          </>
-        ) : <p>Sign in with a fan account to ask a question.</p>}
-        {answer && <p aria-live="polite">{answer}</p>}
-        {error && <p role="alert">{error}</p>}
-      </section>
-      <section aria-labelledby="innings-summary-heading">
-        <h2 id="innings-summary-heading">Innings summaries</h2>
-        {recentSummaries.length === 0 && <p>Summaries appear once an innings ends.</p>}
-        {recentSummaries.map(item => (
-          <article key={`${item.cycleId}/${item.innings}`}>
-            <h3>Cycle {item.cycleNumber}, innings {item.innings}</h3>
-            {item.result ? <ol>{item.result.highlights.map(line => <li key={line}>{line}</li>)}</ol>
-              : <p>{item.state === 'unavailable' ? 'AI summary unavailable.' : 'AI summary pending.'}</p>}
-          </article>
-        ))}
-      </section>
-    </>
-  );
+  return <section className="panel" aria-labelledby="ask-title">
+    <PanelHeading id="ask-title" icon={<Sparkles size={20} />} title="Ask the Match" detail="Get answers based on stored match data." />
+    <div className="panel-body">
+      <div className="chips" aria-label="Suggested questions">
+        {(chase ? [...examples, 'How many runs are needed?'] : examples).map(example => <button type="button" key={example}
+          onClick={() => { setQuestion(example); if (token) input.current?.focus(); else onSignIn?.(); }}
+          disabled={asking || (!token && !onSignIn)}>{example}</button>)}
+      </div>
+      {token ? <form className="message-form" onSubmit={submit}>
+        <label htmlFor="match-question">Your question</label>
+        <div className="input-and-action">
+          <input ref={input} id="match-question" value={question} maxLength={300} readOnly={asking} required
+            placeholder="Ask about a player, score or innings…" onChange={event => setQuestion(event.target.value)} />
+          <button className="button button-primary" disabled={asking || !question.trim()}>{asking ? 'Checking…' : 'Ask'} <Sparkles size={16} aria-hidden="true" /></button>
+        </div>
+      </form> : <SignInPrompt onSignIn={onSignIn} action="Sign in to ask a question." />}
+      {asking && <p role="status" className="muted">Checking the stored match data…</p>}
+      {answer && <blockquote className="match-answer" role="status">{answer}</blockquote>}
+      {error && <Notice error>{error}</Notice>}
+    </div>
+  </section>;
+});
+
+export function Highlights({ matchId, cycle, recent, loading, error, retry, pending }: {
+  matchId: string; cycle?: number; recent: MatchAiSnapshot['summaries']; loading: boolean;
+  error: boolean; retry: () => void; pending?: { cycleId: string; innings: number };
+}) {
+  const [selected, setSelected] = useState<number>();
+  const [archive, setArchive] = useState<{ cycle: number; summaries: MatchAiSnapshot['summaries'] }>();
+  const [archiveError, setArchiveError] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (selected === undefined) return;
+    const controller = new AbortController();
+    setArchiveError(false);
+    void readAi(matchId, controller.signal, selected).then(snapshot => {
+      if (!controller.signal.aborted) setArchive({ cycle: selected, summaries: snapshot.summaries });
+    }).catch(() => { if (!controller.signal.aborted) setArchiveError(true); });
+    return () => controller.abort();
+  }, [matchId, selected, revision]);
+
+  const archived = archive?.cycle === selected ? archive?.summaries : undefined;
+  const displayed = selected === undefined ? recent : archived?.map(item =>
+    recent.find(entry => entry.cycleId === item.cycleId && entry.innings === item.innings && entry.result) ?? item);
+  const isLoading = selected === undefined ? loading : !displayed && !archiveError;
+  const awaiting = selected === undefined && pending && !recent.some(item => item.cycleId === pending.cycleId && item.innings === pending.innings);
+  return <section className="panel" aria-labelledby="highlights-title">
+    <PanelHeading id="highlights-title" icon={<WandSparkles size={20} />} title="Innings highlights" detail="Three saved highlights per completed innings when AI is available." />
+    <div className="panel-body">
+      {cycle !== undefined && (cycle > 1 || selected !== undefined) && <div className="archive-controls">
+        <button className="text-button" disabled={(selected ?? cycle) <= 1}
+          onClick={() => setSelected((selected ?? cycle) - 1)}><ChevronLeft size={16} /> Older cycle</button>
+        <span>{selected === undefined ? 'Recent cycles' : `Cycle ${selected}`}</span>
+        {selected !== undefined && <button className="text-button" onClick={() => setSelected(selected + 1 >= cycle ? undefined : selected + 1)}>
+          Newer <ChevronRight size={16} /></button>}
+      </div>}
+      {(selected === undefined ? error : archiveError) && <Notice error retry={selected === undefined ? retry : () => setRevision(value => value + 1)}>
+        Could not load saved innings highlights.
+      </Notice>}
+      {isLoading && <Loading label="Loading innings highlights" />}
+      {awaiting && <Notice>Cycle {cycle} · Innings {pending.innings} highlights pending.</Notice>}
+      {!isLoading && !error && !archiveError && !awaiting && !displayed?.length && <Notice>No highlights yet for {selected ? `cycle ${selected}` : 'a completed innings'}.</Notice>}
+      {displayed?.map(item => <article className="innings-summary" key={`${item.cycleId}/${item.innings}`}>
+        <div><h3>Innings {item.innings}</h3><span>Cycle {item.cycleNumber}</span></div>
+        {item.result ? <><span className="status-pill tone-positive"><Sparkles size={13} /> AI-generated</span>
+          <ol>{item.result.highlights.map((line, index) => <li key={index}>{line}</li>)}</ol></>
+          : <p className="muted">{item.state === 'unavailable' ? 'AI highlights temporarily unavailable.' : 'AI highlights pending.'}</p>}
+      </article>)}
+    </div>
+  </section>;
 }

@@ -14,7 +14,11 @@ export const summaryEventSchema = addressed.extend({
   innings: z.int().positive(), highlights: z.tuple([z.string(), z.string(), z.string()]),
   generatedAt: z.iso.datetime(),
 });
-export const matchAiEventSchema = z.discriminatedUnion('type', [commentaryEventSchema, summaryEventSchema]);
+export const matchAiEventSchema = z.discriminatedUnion('type', [commentaryEventSchema, summaryEventSchema,
+  addressed.extend({ type: z.literal('commentary-unavailable'), ballSeq: z.int().positive() }),
+  addressed.extend({ type: z.literal('innings-summary-unavailable'), cycleId: z.string(),
+    cycleNumber: z.int().positive(), innings: z.int().positive() }),
+]);
 export const matchAiSnapshotSchema = z.object({
   commentary: z.array(z.object({
     ballSeq: z.int().positive(), state: aiAvailabilitySchema, result: commentaryEventSchema.nullable(),

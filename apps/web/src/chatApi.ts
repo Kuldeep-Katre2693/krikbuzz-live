@@ -1,16 +1,14 @@
 import { chatHistorySchema, chatResponseSchema, maxChatHistoryLimit, type ChatMessage } from '@krikbuzz/shared';
-import { api, authorization, matchPath } from './api';
+import { api, matchPath, postJson } from './api';
 
-export async function readChat(matchId: string, signal: AbortSignal) {
-  return chatHistorySchema.parse(await api(`${matchPath(matchId)}/chat?limit=${maxChatHistoryLimit}`, { signal }));
+export async function readChat(matchId: string, signal?: AbortSignal, before?: string) {
+  const query = new URLSearchParams({ limit: '30' });
+  if (before) query.set('before', before);
+  return chatHistorySchema.parse(await api(`${matchPath(matchId)}/chat?${query}`, { signal }));
 }
 
 export async function sendChat(matchId: string, token: string, text: string) {
-  return chatResponseSchema.parse(await api(`${matchPath(matchId)}/chat`, {
-    method: 'POST',
-    headers: { ...authorization(token), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text }),
-  }));
+  return chatResponseSchema.parse(await postJson(`${matchPath(matchId)}/chat`, { text }, token));
 }
 
 export function mergeChatMessages(...groups: ChatMessage[][]) {

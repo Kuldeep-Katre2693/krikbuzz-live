@@ -1,4 +1,4 @@
-import { submitPredictionSchema } from '@krikbuzz/shared';
+import { maxBallHistoryPage, submitPredictionSchema } from '@krikbuzz/shared';
 import { json, Router } from 'express';
 import { HttpError } from '../lib/http-error.ts';
 import { requireAuthentication, requireRole } from '../middleware/auth.ts';
@@ -23,8 +23,21 @@ export function matchRouter(matches: MatchService, auth: AuthService) {
       throw new HttpError(400, 'since must be a non-negative integer');
     }
     const since = Number(raw ?? 0);
+    const { before, limit } = request.query;
+    const integer = (value: unknown) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value));
+    if (before !== undefined && (!integer(before) || Number(before) < 1 || limit === undefined)) {
+      throw new HttpError(400, 'before must be a positive sequence used with limit');
+    }
+    if (limit !== undefined && (!integer(limit) || Number(limit) < 1 || Number(limit) > maxBallHistoryPage)) {
+      throw new HttpError(400, `limit must be from 1 to ${maxBallHistoryPage}`);
+    }
     // A cursor beyond the PostgreSQL Int range can never have later balls.
-    response.json({ balls: await matches.balls(request.params.id, Math.min(since, 2_147_483_647)) });
+    response.json({ balls: await matches.balls(request.params.id, Math.min(since, 2_147_483_647), limit === undefined
+      ? undefined : { limit: Number(limit), through: before === undefined ? undefined : Math.min(Number(before) - 1, 2_147_483_647) }) });
+  });
+
+  router.get('/:id/scorecard', async (request, response) => {
+    response.json(await matches.scorecard(request.params.id));
   });
 
   router.post<{ id: string }>('/:id/simulate', requireAuthentication(auth), requireRole('admin'), async (request, response) => {

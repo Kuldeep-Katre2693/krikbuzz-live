@@ -3,6 +3,8 @@ import { commentaryEventSchema } from './match-ai.js';
 
 export const demoMatchId = 'demo';
 export const oversPerInnings = 20;
+export const ballsPerOver = 6;
+export const maxBallHistoryPage = 100;
 
 export interface CricketScore {
   runs: number;
@@ -41,6 +43,7 @@ export const ballEventSchema = z.object({
   isLegal: z.boolean(),
   isWicket: z.boolean(),
   commentary: commentaryEventSchema.optional(),
+  commentaryState: z.enum(['pending', 'unavailable', 'complete']).optional(),
   score: z.object({
     runs: count,
     wickets: count,
@@ -61,5 +64,24 @@ export interface MatchSummary {
   battingTeamId: string;
   score: CricketScore;
   target: number | null;
+  firstInningsScore?: CricketScore;
   latestSeq: number;
+}
+
+export function formatOvers(legalBalls: number) {
+  return `${Math.floor(legalBalls / ballsPerOver)}.${legalBalls % ballsPerOver}`;
+}
+
+export interface ScorecardInnings {
+  number: number;
+  battingTeam: NamedEntity;
+  completed: boolean;
+  batting: (NamedEntity & { runs: number; faced: number; fours: number; sixes: number; out: boolean })[];
+  bowling: (NamedEntity & { runs: number; legalBalls: number; wickets: number })[];
+}
+
+export interface Scorecard {
+  cycleId: string;
+  asOfBallSeq: number;
+  innings: ScorecardInnings[];
 }

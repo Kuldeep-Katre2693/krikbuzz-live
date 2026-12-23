@@ -10,7 +10,7 @@ Ball simulator → PostgreSQL transaction → committed ball → WebSocket fanou
 
 ## Frontend
 
-React and Vite serve the development page with feed status, fan sign-in, prediction controls, standings, and chat. The client uses relative API URLs and a same-origin `ws` or `wss` connection. Vite proxies `/api` and WebSocket upgrades on `/ws` during development. The feed hook holds the last applied ball and cursor together, skips duplicates, reconnects on gaps, and uses capped exponential backoff with jitter. The cursor starts at zero on a fresh mount. Shared TypeScript types, Zod schemas, and constants live in `packages/shared`.
+React and Vite serve the match centre. The client uses relative API URLs and one same-origin `ws` or `wss` connection. Vite proxies `/api` and WebSocket upgrades on `/ws` during development. `useBallFeed` starts with a match snapshot and a bounded history page ending at its sequence. It holds the current score and cursor together, skips duplicates, reconnects on gaps, and uses capped exponential backoff with jitter. The opt-in `ready` event marks the end of replay. Reconnect refreshes REST snapshots for state without a replay log, while prediction and standings revisions reject stale snapshots. Shared TypeScript types, Zod schemas, and constants live in `packages/shared`.
 
 ## API
 

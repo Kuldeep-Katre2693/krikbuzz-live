@@ -1,4 +1,4 @@
-import { oversPerInnings } from '@krikbuzz/shared';
+import { oversPerInnings, type Scorecard, type ScorecardInnings } from '@krikbuzz/shared';
 import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
 import { HttpError } from '../lib/http-error.ts';
 import { ballsPerOver, cricketScore } from './scoring.ts';
@@ -6,32 +6,37 @@ import { ballsPerOver, cricketScore } from './scoring.ts';
 const player = { select: { id: true, name: true } } as const;
 const statBall = {
   seq: true, inningsId: true, over: true, ballInOver: true, batter: player, bowler: player,
-  runsOffBat: true, extraType: true, isWicket: true, dismissedPlayer: player,
+  runsOffBat: true, extras: true, isLegal: true, extraType: true, isWicket: true, dismissedPlayer: player,
 } satisfies Prisma.BallSelect;
 type StatBall = Prisma.BallGetPayload<{ select: typeof statBall }>;
 
 export function battingAndBowling(balls: StatBall[]) {
-  const batting = new Map<string, { name: string; runs: number; faced: number; fours: number; sixes: number }>();
-  const bowling = new Map<string, { name: string; wickets: number }>();
+  const batting = new Map<string, ScorecardInnings['batting'][number]>();
+  const bowling = new Map<string, ScorecardInnings['bowling'][number]>();
+  const dismissed = new Set<string>();
   for (const ball of balls) {
     const batter = batting.get(ball.batter.id) ?? {
-      name: ball.batter.name, runs: 0, faced: 0, fours: 0, sixes: 0,
+      ...ball.batter, runs: 0, faced: 0, fours: 0, sixes: 0, out: false,
     };
     batter.runs += ball.runsOffBat;
     batter.faced += Number(ball.extraType !== 'wide');
     batter.fours += Number(ball.runsOffBat === 4);
     batter.sixes += Number(ball.runsOffBat === 6);
     batting.set(ball.batter.id, batter);
-    // The current engine only supports bowled dismissals.
+    const bowler = bowling.get(ball.bowler.id) ?? { ...ball.bowler, wickets: 0, runs: 0, legalBalls: 0 };
+    bowler.runs += ball.runsOffBat + ball.extras;
+    bowler.legalBalls += Number(ball.isLegal);
+    // The current engine only supports bowled dismissals and bowler-conceded extras.
     if (ball.isWicket && ball.dismissedPlayer) {
-      const bowler = bowling.get(ball.bowler.id) ?? { name: ball.bowler.name, wickets: 0 };
       bowler.wickets++;
-      bowling.set(ball.bowler.id, bowler);
+      dismissed.add(ball.dismissedPlayer.id);
     }
+    bowling.set(ball.bowler.id, bowler);
   }
+  for (const batter of batting.values()) batter.out = dismissed.has(batter.id);
   return {
-    batting: [...batting.values()].sort((a, b) => b.runs - a.runs || a.name.localeCompare(b.name)),
-    bowling: [...bowling.values()].sort((a, b) => b.wickets - a.wickets || a.name.localeCompare(b.name)),
+    batting: [...batting.values()],
+    bowling: [...bowling.values()],
   };
 }
 
@@ -46,13 +51,13 @@ export type StatIntent = {
 export const noMatchAnswer = "I can't answer that from the stored match data.";
 
 function leadingBatters(batting: ReturnType<typeof battingAndBowling>['batting']) {
-  const top = batting[0];
-  return top && { names: batting.filter(entry => entry.runs === top.runs).map(entry => entry.name), runs: top.runs };
+  const runs = Math.max(...batting.map(entry => entry.runs));
+  return batting.length ? { names: batting.filter(entry => entry.runs === runs).map(entry => entry.name).sort((a, b) => a.localeCompare(b)), runs } : undefined;
 }
 
 function leadingBowlers(bowling: ReturnType<typeof battingAndBowling>['bowling']) {
-  const top = bowling[0];
-  return top && { names: bowling.filter(entry => entry.wickets === top.wickets).map(entry => entry.name), wickets: top.wickets };
+  const wickets = Math.max(...bowling.map(entry => entry.wickets));
+  return wickets > 0 ? { names: bowling.filter(entry => entry.wickets === wickets).map(entry => entry.name).sort((a, b) => a.localeCompare(b)), wickets } : undefined;
 }
 
 const scoreLine = (runs: number, wickets: number) => `${runs}/${wickets}`;
@@ -64,6 +69,26 @@ const inningsSelect = {
 
 export function createCricketStats(prisma: PrismaClient) {
   return {
+    async scorecard(matchId: string): Promise<Scorecard> {
+      return prisma.$transaction(async tx => {
+        const match = await tx.match.findUnique({ where: { id: matchId }, select: { latestSeq: true } });
+        if (!match) throw new HttpError(404, 'Match not found');
+        const cycle = await tx.matchCycle.findFirstOrThrow({
+          where: { matchId, innings: { some: {} } }, orderBy: { number: 'desc' }, select: { id: true },
+        });
+        const innings = await tx.innings.findMany({
+          where: { cycleId: cycle.id }, orderBy: { number: 'asc' },
+          select: { id: true, number: true, completed: true, battingTeam: player },
+        });
+        const balls = await tx.ball.findMany({
+          where: { inningsId: { in: innings.map(entry => entry.id) } }, select: statBall, orderBy: { seq: 'asc' },
+        });
+        return { cycleId: cycle.id, asOfBallSeq: match.latestSeq, innings: innings.map(({ id, ...entry }) => ({
+          ...entry, ...battingAndBowling(balls.filter(ball => ball.inningsId === id)),
+        })) };
+      }, { isolationLevel: 'RepeatableRead', maxWait: 10_000, timeout: 15_000 });
+    },
+
     async answer(matchId: string, intent: StatIntent) {
       if (intent.kind === 'unsupported') return noMatchAnswer;
       return prisma.$transaction(async tx => {

@@ -12,6 +12,7 @@ interface Subscription {
   target: number;
   replaying: boolean;
   alive: boolean;
+  acknowledgeReplay: boolean;
 }
 
 interface MatchFeed {
@@ -27,14 +28,16 @@ interface MatchFeed {
 
 function parseSubscription(target: string) {
   const query = new URLSearchParams(target.slice('/ws?'.length));
-  if ([...query.keys()].some(key => key !== 'matchId' && key !== 'since')) return null;
+  if ([...query.keys()].some(key => key !== 'matchId' && key !== 'since' && key !== 'ready')) return null;
   const ids = query.getAll('matchId');
   const cursors = query.getAll('since');
   const matchId = ids[0];
   const cursor = cursors[0] ?? '0';
+  const ready = query.getAll('ready');
   if (ids.length !== 1 || !matchId || !/^[a-zA-Z0-9_-]{1,64}$/.test(matchId)
-    || cursors.length > 1 || !/^\d+$/.test(cursor) || !Number.isSafeInteger(Number(cursor))) return null;
-  return { matchId, since: Number(cursor) };
+    || cursors.length > 1 || !/^\d+$/.test(cursor) || !Number.isSafeInteger(Number(cursor))
+    || ready.length > 1 || (ready.length === 1 && ready[0] !== '1')) return null;
+  return { matchId, since: Number(cursor), acknowledgeReplay: ready.length === 1 };
 }
 
 function reject(socket: Duplex, status: number) {
@@ -77,6 +80,10 @@ export function attachBallHub(
         if (client.cursor >= client.target) {
           // There is no await between checking the target and switching to live.
           client.replaying = false;
+          if (client.acknowledgeReplay) {
+            const ready = JSON.stringify({ type: 'ready', matchId, seq: client.cursor });
+            send(client, ready, Buffer.byteLength(ready));
+          }
           return;
         }
         const balls = await history.ballBatch(matchId, client.cursor, client.target, batchSize);
@@ -191,7 +198,7 @@ export function attachBallHub(
     if (closing) return reject(socket, 503);
     const params = parseSubscription(target);
     if (!params) return reject(socket, 400);
-    const { matchId, since } = params;
+    const { matchId, since, acknowledgeReplay } = params;
     upgrading.add(socket);
     try {
       const latest = await history.latestSeq(matchId);
@@ -204,7 +211,7 @@ export function attachBallHub(
           feed = { clients: new Set(), dispatched: latest, dispatching: false };
           feeds.set(matchId, feed);
         }
-        const client: Subscription = { socket: ws, cursor: since, target: since, replaying: true, alive: true };
+        const client: Subscription = { socket: ws, cursor: since, target: since, replaying: true, alive: true, acknowledgeReplay };
         const clients = feed.clients;
         clients.add(client);
         ws.on('pong', () => { client.alive = true; });

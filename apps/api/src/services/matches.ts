@@ -1,9 +1,10 @@
 import { demoMatchId, type BallEvent, type MatchSummary, type PredictionWindow } from '@krikbuzz/shared';
-import { commentaryResult } from '../ai/jobs.ts';
+import { commentaryAvailability, commentaryResult } from '../ai/jobs.ts';
 import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
 import { HttpError } from '../lib/http-error.ts';
 import { sqlSchema } from '../lib/prisma.ts';
 import { latestInnings, readCycles, reserveNextCycle } from './cycles.ts';
+import { createCricketStats } from './cricket-stats.ts';
 import { createPredictionService, predictionWindow, settleOver } from './predictions.ts';
 import { ballsPerOver, cricketScore, randomOutcome, scoreDelivery } from './scoring.ts';
 
@@ -15,7 +16,7 @@ const ballRelations = {
   innings: { select: { cycleId: true, number: true } },
 } satisfies Prisma.BallInclude;
 const latestCycle = {
-  ...latestInnings, where: { innings: { some: {} } }, include: { innings: latestInnings },
+  ...latestInnings, where: { innings: { some: {} } }, include: { innings: { ...latestInnings, take: 2 } },
 } as const;
 
 export interface MatchCommitUpdates {
@@ -157,23 +158,25 @@ export function createMatchService(
     return committed?.ball ?? null;
   }
 
-  async function readBalls(id: string, since: number, through?: number, take?: number, historical = false) {
+  async function readBalls(id: string, since: number, through?: number, take?: number, historical = false, newest = false) {
     const balls = await prisma.ball.findMany({
       where: { matchId: id, seq: { gt: since, lte: through } },
-      orderBy: { seq: 'asc' }, take, include: {
+      orderBy: { seq: newest ? 'desc' : 'asc' }, take, include: {
         ...ballRelations,
         commentaryJob: historical ? { select: { status: true, lines: true, generatedAt: true } } : undefined,
       },
     });
-    return balls.map(ball => {
+    return (newest ? balls.reverse() : balls).map(ball => {
       const event = ballEvent(ball);
       const commentary = ball.commentaryJob && commentaryResult(id, ball.seq, ball.commentaryJob);
+      if (newest) return { ...event, commentary: commentary ?? undefined, commentaryState: commentaryAvailability(ball.commentaryJob) };
       return commentary ? { ...event, commentary } : event;
     });
   }
 
   return {
     predictions: createPredictionService(prisma),
+    scorecard: createCricketStats(prisma).scorecard,
     async latestSeq(id: string) {
       const match = await prisma.match.findUnique({ where: { id }, select: { latestSeq: true } });
       return match?.latestSeq ?? null;
@@ -190,6 +193,7 @@ export function createMatchService(
       return matches.map(match => {
         const cycle = match.cycles[0]!;
         const innings = cycle.innings[0]!;
+        const first = cycle.innings[1];
         return {
           id: match.id, latestSeq: match.latestSeq,
           teams: { home: match.homeTeam, away: match.awayTeam },
@@ -197,12 +201,13 @@ export function createMatchService(
           cycle: { id: cycle.id, number: cycle.number },
           innings: innings.number, battingTeamId: innings.battingTeamId, target: innings.target,
           score: cricketScore(innings.runs, innings.wickets, innings.legalBalls),
+          ...(first && { firstInningsScore: cricketScore(first.runs, first.wickets, first.legalBalls) }),
         };
       });
     },
 
-    async balls(id: string, since: number): Promise<BallEvent[]> {
-      const balls = await readBalls(id, since, undefined, undefined, true);
+    async balls(id: string, since: number, page?: { through?: number; limit: number }): Promise<BallEvent[]> {
+      const balls = await readBalls(id, since, page?.through, page?.limit, true, Boolean(page));
       if (balls.length === 0 && !await prisma.match.findUnique({ where: { id }, select: { id: true } })) {
         throw new HttpError(404, 'Match not found');
       }
