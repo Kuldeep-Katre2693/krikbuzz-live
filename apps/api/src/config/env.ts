@@ -6,7 +6,10 @@ export const defaultSimulatorIntervalMs = 2300;
 export const defaultAiModel = 'openai/gpt-oss-20b';
 
 const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(2).max(20).default(6),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(3).default(0),
   SIMULATOR_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(1).max(3000).default(defaultSimulatorIntervalMs),
   GROQ_API_KEY: z.string().trim().optional(),
@@ -20,7 +23,7 @@ const envSchema = z.object({
 });
 
 export function loadEnvironment() {
-  config({ path: fileURLToPath(new URL('../../../../.env', import.meta.url)), quiet: true });
+  if (process.env.NODE_ENV !== 'production') config({ path: fileURLToPath(new URL('../../../../.env', import.meta.url)), quiet: true });
 }
 
 export function readDatabaseUrl() {
@@ -28,7 +31,13 @@ export function readDatabaseUrl() {
   if (!url) {
     throw new Error('DATABASE_URL is required for database-backed authentication.');
   }
-  return url;
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname && ['postgres:', 'postgresql:'].includes(parsed.protocol)) return url;
+  } catch {
+    // A URL parsing error can contain the supplied connection string.
+  }
+  throw new Error('DATABASE_URL must be a valid PostgreSQL connection URL.');
 }
 
 export function readJwtSecret() {
@@ -36,10 +45,16 @@ export function readJwtSecret() {
   if (!secret || Buffer.byteLength(secret.trim(), 'utf8') < 32) {
     throw new Error('JWT_SECRET must contain at least 32 bytes for authentication.');
   }
+  if (process.env.NODE_ENV === 'production' && (new Set(secret.trim()).size < 12
+    || /^(change[-_ ]?me|replace[-_ ]?me|your[-_ ]|example|placeholder|development|password|(?:default|test|dev|local|secret)[-_ .])/i.test(secret.trim()))) {
+    throw new Error('JWT_SECRET must be a randomly generated production secret.');
+  }
   return secret;
 }
 
 export function readEnv() {
   loadEnvironment();
-  return envSchema.parse(process.env);
+  const result = envSchema.safeParse(process.env);
+  if (!result.success) throw new Error(`Invalid environment settings: ${result.error.issues.map(issue => issue.path.join('.')).join(', ')}`);
+  return result.data;
 }

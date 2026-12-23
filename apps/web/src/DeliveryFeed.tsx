@@ -8,8 +8,8 @@ import { Loading, Notice, PanelHeading } from './ui';
 
 const pageSize = 18;
 
-export const DeliveryFeed = memo(function DeliveryFeed({ matchId, balls, commentary, loading }: {
-  matchId: string; balls: BallEvent[]; commentary: Map<number, MatchAiSnapshot['commentary'][number]>; loading: boolean;
+export const DeliveryFeed = memo(function DeliveryFeed({ matchId, balls, commentary, loading, backgroundAvailable }: {
+  matchId: string; balls: BallEvent[]; commentary: Map<number, MatchAiSnapshot['commentary'][number]>; loading: boolean; backgroundAvailable?: boolean;
 }) {
   const [archive, setArchive] = useState<BallEvent[]>();
   const [busy, setBusy] = useState(false);
@@ -35,7 +35,7 @@ export const DeliveryFeed = memo(function DeliveryFeed({ matchId, balls, comment
       {[...shown].reverse().map((ball, index, newestFirst) => {
         const saved = commentary.get(ball.seq);
         const ai = saved?.result ?? ball.commentary;
-        const state = saved?.state === 'unavailable' || ball.commentaryState === 'unavailable' ? 'unavailable' : 'pending';
+        const unavailable = backgroundAvailable === false || saved?.state === 'unavailable' || ball.commentaryState === 'unavailable';
         const later = newestFirst[index - 1];
         const startsGroup = !later || later.cycleId !== ball.cycleId || later.innings !== ball.innings;
         return <li key={ball.seq} data-ball-seq={ball.seq}>
@@ -46,7 +46,7 @@ export const DeliveryFeed = memo(function DeliveryFeed({ matchId, balls, comment
               <p className="player-line">{ball.bowler.name} <span>to</span> {ball.batter.name}</p>
               <p>{deliveryText(ball)} <span className="inline-score">{ball.score.runs}/{ball.score.wickets}</span></p>
               {ai ? <p className="ai-line"><Sparkles size={14} aria-hidden="true" /><span><strong>AI commentary</strong> {ai.text}</span></p>
-                : <p className="ai-status">{state === 'unavailable' ? 'AI temporarily unavailable' : 'AI commentary pending'}</p>}
+                : <p className="ai-status">{unavailable ? 'AI temporarily unavailable' : 'AI commentary pending'}</p>}
             </div>
           </div>
         </li>;

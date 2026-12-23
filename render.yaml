@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: node
+    plan: free
+    region: singapore
+    autoDeployTrigger: "off"
+    buildCommand: npm run build:production
+    startCommand: node apps/api/dist/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22.23.1"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: GROQ_API_KEY
+        sync: false
+      - key: DATABASE_POOL_MAX
+        value: "6"
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: AI_CONCURRENCY
+        value: "2"

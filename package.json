@@ -13,9 +13,12 @@
   "scripts": {
     "dev": "npm run build -w @krikbuzz/shared && concurrently --kill-others --names shared,api,web \"npm run dev -w @krikbuzz/shared\" \"npm run dev -w @krikbuzz/api\" \"npm run dev -w @krikbuzz/web\"",
     "build": "npm run build -w @krikbuzz/shared && npm run build -w @krikbuzz/api && npm run build -w @krikbuzz/web",
+    "build:production": "npm ci --include=dev && npm run build && npm prune --omit=dev --no-audit",
+    "start:production": "node apps/api/dist/server.js",
     "test": "npm run build -w @krikbuzz/shared && npm run test -w @krikbuzz/api",
     "test:web": "npm run build -w @krikbuzz/shared && npm run test -w @krikbuzz/web",
     "test:e2e": "npm run build -w @krikbuzz/shared && npm run prisma:generate -w @krikbuzz/api && npm run test:e2e -w @krikbuzz/web",
+    "test:production": "node apps/web/test/production-smoke.ts",
     "test:load:ws": "npm run build -w @krikbuzz/shared && npm run prisma:generate -w @krikbuzz/api && node apps/api/test/load/websocket-load.ts",
     "typecheck": "npm run build -w @krikbuzz/shared && npm run typecheck -w @krikbuzz/api && npm run typecheck -w @krikbuzz/web",
     "lint": "eslint .",
@@ -32,6 +35,9 @@
     "vite": "^8.3.6"
   },
   "overrides": {
-    "effect": "^3.22.6"
+    "effect": "^3.22.6",
+    "prisma": {
+      "mysql2": "3.25.0"
+    }
   }
 }

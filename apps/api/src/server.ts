@@ -1,10 +1,13 @@
 import { createServer } from 'node:http';
+import { access } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import type { BallEvent } from '@krikbuzz/shared';
 import { createAiBudget } from './ai/budget.ts';
 import { createGroqProvider } from './ai/groq-provider.ts';
 import { createMatchAi } from './ai/grounding.ts';
 import { createAiWorker, startAiWorker } from './ai/jobs.ts';
 import { createModerator } from './ai/moderation.ts';
+import { createAiQuotaStore } from './ai/quota-store.ts';
 import { createApp } from './app.ts';
 import { defaultAiModel, readDatabaseUrl, readEnv, readJwtSecret } from './config/env.ts';
 import { createPrismaClient } from './lib/prisma.ts';
@@ -18,17 +21,30 @@ import { startSimulator } from './services/simulator.ts';
 import { prismaUsers } from './services/users.ts';
 
 const {
-  PORT, SIMULATOR_ENABLED, SIMULATOR_INTERVAL_MS, GROQ_API_KEY, AI_MODEL, AI_MODERATION_MODEL, AI_REQUEST_TIMEOUT_MS,
+  NODE_ENV, PORT, DATABASE_POOL_MAX, TRUST_PROXY_HOPS, SIMULATOR_ENABLED, SIMULATOR_INTERVAL_MS,
+  GROQ_API_KEY, AI_MODEL, AI_MODERATION_MODEL, AI_REQUEST_TIMEOUT_MS,
   AI_WORKER_ENABLED, AI_REQUESTS_PER_MINUTE, AI_REQUESTS_PER_DAY, AI_CONCURRENCY,
 } = readEnv();
 const secret = readJwtSecret();
 const databaseUrl = readDatabaseUrl();
-const prisma = createPrismaClient(databaseUrl);
+const production = NODE_ENV === 'production';
+const webDist = production ? fileURLToPath(new URL('../../web/dist/', import.meta.url)) : undefined;
+if (webDist) {
+  await access(new URL('../../web/dist/index.html', import.meta.url)).catch(() => {
+    throw new Error('Production frontend is missing. Run the production build first.');
+  });
+}
+const prisma = createPrismaClient(databaseUrl, DATABASE_POOL_MAX);
+const aiLimits = { minute: AI_REQUESTS_PER_MINUTE, day: AI_REQUESTS_PER_DAY };
+const budget = createAiBudget({ ...aiLimits, concurrency: AI_CONCURRENCY }, Date.now,
+  GROQ_API_KEY ? createAiQuotaStore(prisma, aiLimits) : undefined);
 try {
   await bootstrapDemo(prisma);
+  await budget.restore();
 } catch (error) {
   await prisma.$disconnect();
-  console.error('Unable to initialize the demo match', error instanceof Error ? error.name : 'Unknown error');
+  console.error('Unable to initialize the demo match or AI quota. Check PostgreSQL connectivity and applied migrations.',
+    error instanceof Error ? error.name : 'Unknown error');
   process.exit(1);
 }
 let lastBallAt = 0;
@@ -49,14 +65,16 @@ function publishBall(ball: BallEvent, updates: MatchCommitUpdates) {
   cadence.maxPublicationMs = Math.max(cadence.maxPublicationMs, performance.now() - started);
 }
 const matches = createMatchService(prisma, undefined, publishBall);
-const budget = createAiBudget({ minute: AI_REQUESTS_PER_MINUTE, day: AI_REQUESTS_PER_DAY, concurrency: AI_CONCURRENCY });
 const provider = budget.wrap(createGroqProvider({ apiKey: GROQ_API_KEY, timeoutMs: AI_REQUEST_TIMEOUT_MS, observe: budget.observe }));
 const ai = createMatchAi(provider, AI_MODEL || defaultAiModel);
 const chat = createChatService(prisma, createModerator(provider, AI_MODERATION_MODEL || AI_MODEL || defaultAiModel),
   event => hub.publishChat(event));
 const auth = createAuthService(prismaUsers(prisma), secret);
-const app = createApp(auth, matches, chat, createMatchAiRouter(prisma, ai, auth));
-const server = createServer(app);
+const backgroundAvailable = Boolean(AI_WORKER_ENABLED && GROQ_API_KEY);
+const app = createApp(auth, matches, chat, createMatchAiRouter(prisma, ai, auth, backgroundAvailable), {
+  webDist, trustProxyHops: TRUST_PROXY_HOPS, protectAuth: production,
+});
+const server = createServer({ headersTimeout: 10_000, requestTimeout: 15_000, connectionsCheckingInterval: 5000 }, app);
 const hub = attachBallHub(server, matches, { readLeaderboard: matches.predictions.leaderboard });
 // Automatic deliveries have one reserved database connection. Fan requests and
 // background inference bookkeeping use the main pool.
@@ -64,15 +82,16 @@ const simulatorDb = SIMULATOR_ENABLED ? createPrismaClient(databaseUrl, 1) : und
 const simulator = simulatorDb ? startSimulator(createMatchService(simulatorDb, undefined, publishBall), SIMULATOR_INTERVAL_MS, delay => {
   cadence.maxSchedulerDelayMs = Math.max(cadence.maxSchedulerDelayMs, delay);
 }) : undefined;
-const worker = createAiWorker(prisma, ai, { availableIn: () => budget.availableIn('background'), publish: hub.publishAi });
-const runningAi = AI_WORKER_ENABLED && GROQ_API_KEY ? startAiWorker(worker) : undefined;
+const worker = createAiWorker(prisma, ai, { availableIn: () => budget.availableIn('background'), publish: hub.publishAi,
+  prioritizeLive: true, idleWaitMs: SIMULATOR_INTERVAL_MS });
+const runningAi = backgroundAvailable ? startAiWorker(worker) : undefined;
 let pruning: Promise<unknown> | undefined;
 let reporting: Promise<unknown> | undefined;
 const reportTimer = setInterval(() => {
   reporting ??= worker.snapshot().then(queue => console.info('Match metrics', JSON.stringify({
     cadence, ai: budget.stats(), queue,
   }))).catch(() => console.error('Unable to read match metrics')).finally(() => { reporting = undefined; });
-}, 60_000);
+}, 5 * 60_000);
 reportTimer.unref();
 const pruneTimer = setInterval(() => {
   pruning ??= chat.pruneAttempts().catch(() => console.error('Unable to prune chat attempts'))
@@ -81,7 +100,7 @@ const pruneTimer = setInterval(() => {
 pruneTimer.unref();
 await simulator?.ready;
 
-server.listen(PORT, () => {
+server.listen(PORT, '0.0.0.0', () => {
   console.info(`Krikbuzz Live API listening on port ${PORT}`);
 });
 

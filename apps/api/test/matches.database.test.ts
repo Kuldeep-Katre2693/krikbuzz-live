@@ -363,4 +363,14 @@ describe.skipIf(!databaseUrl)('PostgreSQL matches integration', () => {
     console.info(`Observed automatic delivery intervals (ms): ${intervals.join(', ')}`);
     expect(Math.max(...intervals)).toBeLessThanOrEqual(3000);
   }, 90_000);
+
+  test('streams legacy history over multiple database pages with the original response shape', async () => {
+    const prismaMatch = await prisma.match.findUniqueOrThrow({ where: { id: 'demo' } });
+    outcome = dot;
+    for (let index = 0; index < 130; index++) await matches.simulate('demo');
+    const { body } = await client.get(ballsPath).query({ since: prismaMatch.latestSeq }).expect(200);
+    const expected = Array.from({ length: 130 }, (_, index) => prismaMatch.latestSeq + index + 1);
+    expect(Object.keys(body)).toEqual(['balls']);
+    expect(body.balls.map((ball: BallEvent) => ball.seq)).toEqual(expected);
+  }, 30_000);
 });

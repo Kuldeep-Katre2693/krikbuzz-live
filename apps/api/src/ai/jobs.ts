@@ -66,24 +66,37 @@ export function createAiWorker(prisma: PrismaClient, ai: MatchAi, options: {
   leaseMs?: number;
   clock?: () => number;
   random?: () => number;
+  prioritizeLive?: boolean;
+  idleWaitMs?: number;
 } = {}) {
   const schema = sqlSchema(prisma);
   const stats = createCricketStats(prisma);
   const clock = options.clock ?? Date.now;
   const random = options.random ?? Math.random;
   const metrics = { completed: 0, commentary: 0, summaries: 0, failed: 0, deferred: 0, generationMs: 0, maxGenerationMs: 0 };
+  let claims = 0;
 
   async function runOnce() {
     const wait = options.availableIn?.() ?? 0;
     if (wait > 0) return { processed: false, waitMs: wait };
     const leaseToken = randomUUID();
     const leaseMs = options.leaseMs ?? 60_000;
+    // Give live commentary and recent summaries three turns out of four. Keep a
+    // FIFO turn so historical jobs and expired leases still have a path to run.
+    const preferLive = Boolean(options.prioritizeLive && claims % 4 !== 3);
     const [job] = await prisma.$queryRaw<Pick<AiJob, 'id' | 'ballId' | 'inningsId' | 'attempts'>[]>`
       WITH candidate AS (
         SELECT id FROM ${schema}."AiJob"
         WHERE status IN ('PENDING', 'RETRY', 'PROCESSING')
           AND "availableAt" <= (statement_timestamp() AT TIME ZONE 'UTC')
-        ORDER BY "availableAt", "createdAt", id
+        ORDER BY CASE
+          WHEN NOT ${preferLive}::boolean THEN 2
+          WHEN "inningsId" IS NOT NULL AND "createdAt" >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '1 hour' THEN 0
+          WHEN "ballId" IS NOT NULL AND "createdAt" >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '45 seconds' THEN 1
+          ELSE 2 END,
+          CASE WHEN ${preferLive}::boolean AND "ballId" IS NOT NULL
+            AND "createdAt" >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '45 seconds' THEN "createdAt" END DESC NULLS LAST,
+          "availableAt", "createdAt", id
         FOR UPDATE SKIP LOCKED LIMIT 1
       )
       UPDATE ${schema}."AiJob" j
@@ -92,7 +105,8 @@ export function createAiWorker(prisma: PrismaClient, ai: MatchAi, options: {
       FROM candidate WHERE j.id = candidate.id
       RETURNING j.id, j."ballId", j."inningsId", j.attempts
     `;
-    if (!job) return { processed: false, waitMs: 500 };
+    if (!job) return { processed: false, waitMs: options.idleWaitMs ?? 500 };
+    claims++;
     const owned = { id: job.id, leaseToken, status: 'PROCESSING' as const };
     let event: MatchAiEvent | undefined;
     let delivery: { matchId: string; seq: number } | undefined;
@@ -165,11 +179,10 @@ export function createAiWorker(prisma: PrismaClient, ai: MatchAi, options: {
   return {
     runOnce,
     async snapshot() {
-      const [pending, oldest] = await Promise.all([
-        prisma.aiJob.count({ where: { status: { in: [...pendingStatuses] } } }),
-        prisma.aiJob.aggregate({ where: { status: { in: [...pendingStatuses] } }, _min: { createdAt: true } }),
-      ]);
-      return { ...metrics, pending, oldestMs: oldest._min.createdAt ? Math.max(0, clock() - oldest._min.createdAt.getTime()) : 0 };
+      const { _min, _count } = await prisma.aiJob.aggregate({
+        where: { status: { in: [...pendingStatuses] } }, _min: { createdAt: true }, _count: true,
+      });
+      return { ...metrics, pending: _count, oldestMs: _min.createdAt ? Math.max(0, clock() - _min.createdAt.getTime()) : 0 };
     },
   };
 }

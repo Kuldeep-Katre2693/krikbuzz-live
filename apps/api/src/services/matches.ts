@@ -183,6 +183,18 @@ export function createMatchService(
     },
     ballBatch: (id: string, since: number, through: number, take: number) => readBalls(id, since, through, take),
 
+    async *ballHistory(id: string, since: number, signal: AbortSignal) {
+      const match = await prisma.match.findUnique({ where: { id }, select: { latestSeq: true } });
+      if (!match) throw new HttpError(404, 'Match not found');
+      let cursor = since;
+      while (!signal.aborted && cursor < match.latestSeq) {
+        const page = await readBalls(id, cursor, match.latestSeq, 128, true);
+        if (!page.length || signal.aborted) return;
+        cursor = page.at(-1)!.seq;
+        yield page;
+      }
+    },
+
     async list(): Promise<MatchSummary[]> {
       // Prisma loads relations in separate queries, so use one snapshot for the summary.
       const matches = await prisma.$transaction(tx => tx.match.findMany({

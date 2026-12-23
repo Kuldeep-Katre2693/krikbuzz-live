@@ -214,3 +214,9 @@ model AiJob {
 
   @@index([status, availableAt, createdAt, id])
 }
+
+model AiQuota {
+  id           String     @id
+  requests     DateTime[] @default([])
+  blockedUntil DateTime?
+}

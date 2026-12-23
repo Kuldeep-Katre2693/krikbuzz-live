@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { maxBallHistoryPage, submitPredictionSchema } from '@krikbuzz/shared';
 import { json, Router } from 'express';
 import { HttpError } from '../lib/http-error.ts';
@@ -22,7 +23,7 @@ export function matchRouter(matches: MatchService, auth: AuthService) {
       || !Number.isSafeInteger(Number(raw)))) {
       throw new HttpError(400, 'since must be a non-negative integer');
     }
-    const since = Number(raw ?? 0);
+    const since = Math.min(Number(raw ?? 0), 2_147_483_647);
     const { before, limit } = request.query;
     const integer = (value: unknown) => typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value));
     if (before !== undefined && (!integer(before) || Number(before) < 1 || limit === undefined)) {
@@ -31,9 +32,26 @@ export function matchRouter(matches: MatchService, auth: AuthService) {
     if (limit !== undefined && (!integer(limit) || Number(limit) < 1 || Number(limit) > maxBallHistoryPage)) {
       throw new HttpError(400, `limit must be from 1 to ${maxBallHistoryPage}`);
     }
-    // A cursor beyond the PostgreSQL Int range can never have later balls.
-    response.json({ balls: await matches.balls(request.params.id, Math.min(since, 2_147_483_647), limit === undefined
-      ? undefined : { limit: Number(limit), through: before === undefined ? undefined : Math.min(Number(before) - 1, 2_147_483_647) }) });
+    if (limit !== undefined) {
+      response.json({ balls: await matches.balls(request.params.id, since,
+        { limit: Number(limit), through: before === undefined ? undefined : Math.min(Number(before) - 1, 2_147_483_647) }) });
+      return;
+    }
+    const disconnected = new AbortController();
+    response.once('close', () => disconnected.abort());
+    response.type('json');
+    let separator = '{"balls":[';
+    try {
+      for await (const page of matches.ballHistory(request.params.id, since, disconnected.signal)) {
+        if (!response.write(separator + JSON.stringify(page).slice(1, -1))) {
+          await once(response, 'drain', { signal: disconnected.signal });
+        }
+        separator = ',';
+      }
+      if (!disconnected.signal.aborted) response.end((separator === ',' ? '' : separator) + ']}');
+    } catch (error) {
+      if (!disconnected.signal.aborted) throw error;
+    }
   });
 
   router.get('/:id/scorecard', async (request, response) => {

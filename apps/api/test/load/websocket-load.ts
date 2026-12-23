@@ -309,7 +309,8 @@ async function benchmark(
       const at = performance.now();
       try {
         const message = JSON.parse(raw.toString());
-        if (message.type === 'commentary' || message.type === 'innings-summary') {
+        if (message.type === 'commentary' || message.type === 'innings-summary'
+          || message.type === 'commentary-unavailable' || message.type === 'innings-summary-unavailable') {
           const aiEvent = matchAiEventSchema.parse(message);
           if (aiEvent.matchId !== values.match) throw new Error('Unexpected AI match');
           if (aiEvent.type === 'commentary') {

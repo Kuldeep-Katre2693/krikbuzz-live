@@ -6,9 +6,11 @@ import { Client } from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { WebSocket } from 'ws';
+import { createAiBudget } from '../src/ai/budget.ts';
 import { createMatchAi } from '../src/ai/grounding.ts';
 import { createAiHistory, createAiWorker } from '../src/ai/jobs.ts';
 import { AiProviderError, type AiProvider } from '../src/ai/provider.ts';
+import { createAiQuotaStore } from '../src/ai/quota-store.ts';
 import { createApp } from '../src/app.ts';
 import { loadEnvironment } from '../src/config/env.ts';
 import { createPrismaClient } from '../src/lib/prisma.ts';
@@ -112,6 +114,48 @@ describe.skipIf(!url)('PostgreSQL match AI', () => {
   const ask = (question: string, token = fan) => request(`http://${origin}`).post('/api/matches/demo/ask')
     .auth(token, { type: 'bearer' }).send({ question });
   const ballJob = (seq: number) => db.aiJob.findFirstOrThrow({ where: { ball: { matchId: 'demo', seq } } });
+
+  test('shares reservations across instances and restores request limits and backoff after restart', async () => {
+    const restartedDb = createPrismaClient(fixtureUrl);
+    const options = { minute: 2, day: 4, concurrency: 2 };
+    const start = (client: typeof db) => createAiBudget(options, Date.now, createAiQuotaStore(client, options));
+    const input = { model: 'fixture', schemaName: 'fixture', schema: {}, system: '', input: '{}' };
+    const upstream = vi.fn<AiProvider['completeJson']>().mockResolvedValue({ ok: true });
+    try {
+      const attempts = await Promise.allSettled([db, restartedDb].map(client =>
+        start(client).wrap({ completeJson: upstream }).completeJson({ ...input, priority: 'background' })));
+      expect(attempts.map(attempt => attempt.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(upstream).toHaveBeenCalledTimes(1);
+
+      const restarted = start(restartedDb);
+      await restarted.restore();
+      expect(restarted.availableIn('background')).toBeGreaterThan(55_000);
+      expect(restarted.availableIn('interactive')).toBe(0);
+      await expect(restarted.wrap({ completeJson: async () => { throw new AiProviderError('http', 429, 90_000); } })
+        .completeJson(input)).rejects.toMatchObject({ status: 429 });
+      expect((await db.aiQuota.findUniqueOrThrow({ where: { id: 'groq' } })).requests).toHaveLength(2);
+      const afterBackoff = start(db);
+      await afterBackoff.restore();
+      expect(afterBackoff.availableIn('interactive')).toBeGreaterThan(85_000);
+    } finally {
+      await restartedDb.$disconnect();
+    }
+  });
+
+  test('prioritizes current commentary and still processes older jobs', async () => {
+    const older = await simulate();
+    const original = await ballJob(older.seq);
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    await db.aiJob.update({ where: { id: original.id }, data: { createdAt: hourAgo, availableAt: hourAgo } });
+    const live = [];
+    for (let delivery = 0; delivery < 4; delivery++) live.push(await simulate());
+    const prioritized = createAiWorker(db, ai, { prioritizeLive: true });
+    await prioritized.runOnce();
+    expect((await ballJob(live.at(-1)!.seq)).status).toBe('COMPLETED');
+    expect((await ballJob(older.seq)).status).toBe('PENDING');
+    for (let turn = 0; turn < 3; turn++) await prioritized.runOnce();
+    expect((await ballJob(older.seq)).status).toBe('COMPLETED');
+  });
 
   test('queues a delivery atomically and streams later balls while inference is held', async () => {
     const previous = await matches.latestSeq('demo');

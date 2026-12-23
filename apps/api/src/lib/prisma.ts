@@ -5,7 +5,8 @@ const schemas = new WeakMap<PrismaClient, string>();
 
 export function createPrismaClient(connectionString: string, maxConnections?: number) {
   const schema = new URL(connectionString).searchParams.get('schema') ?? undefined;
-  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString, max: maxConnections }, { schema }) });
+  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString, max: maxConnections,
+    connectionTimeoutMillis: 10_000, idleTimeoutMillis: 30_000 }, { schema }) });
   schemas.set(prisma, schema ?? 'public');
   return prisma;
 }

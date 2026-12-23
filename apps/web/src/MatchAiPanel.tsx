@@ -36,7 +36,7 @@ export function useMatchAi(matchId: string, connections: number, updates: MatchA
     }
     return { commentary, summaries: [...summaries.values()].sort((a, b) => b.cycleNumber - a.cycleNumber || b.innings - a.innings).slice(0, 10) };
   }, [snapshot, updates]);
-  return { ...data, loading: !snapshot && !error, error, retry: () => setRetry(value => value + 1) };
+  return { ...data, backgroundAvailable: snapshot?.backgroundAvailable, loading: !snapshot && !error, error, retry: () => setRetry(value => value + 1) };
 }
 
 async function readAi(matchId: string, signal: AbortSignal, cycle?: number) {
@@ -100,9 +100,9 @@ export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase
   </section>;
 });
 
-export function Highlights({ matchId, cycle, recent, loading, error, retry, pending }: {
+export function Highlights({ matchId, cycle, recent, loading, error, retry, pending, backgroundAvailable }: {
   matchId: string; cycle?: number; recent: MatchAiSnapshot['summaries']; loading: boolean;
-  error: boolean; retry: () => void; pending?: { cycleId: string; innings: number };
+  error: boolean; retry: () => void; pending?: { cycleId: string; innings: number }; backgroundAvailable?: boolean;
 }) {
   const [selected, setSelected] = useState<number>();
   const [archive, setArchive] = useState<{ cycle: number; summaries: MatchAiSnapshot['summaries'] }>();
@@ -138,13 +138,13 @@ export function Highlights({ matchId, cycle, recent, loading, error, retry, pend
         Could not load saved innings highlights.
       </Notice>}
       {isLoading && <Loading label="Loading innings highlights" />}
-      {awaiting && <Notice>Cycle {cycle} · Innings {pending.innings} highlights pending.</Notice>}
+      {awaiting && <Notice>Cycle {cycle} · Innings {pending.innings} highlights {backgroundAvailable === false ? 'unavailable' : 'pending'}.</Notice>}
       {!isLoading && !error && !archiveError && !awaiting && !displayed?.length && <Notice>No highlights yet for {selected ? `cycle ${selected}` : 'a completed innings'}.</Notice>}
       {displayed?.map(item => <article className="innings-summary" key={`${item.cycleId}/${item.innings}`}>
         <div><h3>Innings {item.innings}</h3><span>Cycle {item.cycleNumber}</span></div>
         {item.result ? <><span className="status-pill tone-positive"><Sparkles size={13} /> AI-generated</span>
           <ol>{item.result.highlights.map((line, index) => <li key={index}>{line}</li>)}</ol></>
-          : <p className="muted">{item.state === 'unavailable' ? 'AI highlights temporarily unavailable.' : 'AI highlights pending.'}</p>}
+          : <p className="muted">{item.state === 'unavailable' || backgroundAvailable === false ? 'AI highlights temporarily unavailable.' : 'AI highlights pending.'}</p>}
       </article>)}
     </div>
   </section>;

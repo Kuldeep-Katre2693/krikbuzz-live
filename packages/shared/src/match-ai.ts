@@ -20,6 +20,7 @@ export const matchAiEventSchema = z.discriminatedUnion('type', [commentaryEventS
     cycleNumber: z.int().positive(), innings: z.int().positive() }),
 ]);
 export const matchAiSnapshotSchema = z.object({
+  backgroundAvailable: z.boolean().optional(),
   commentary: z.array(z.object({
     ballSeq: z.int().positive(), state: aiAvailabilitySchema, result: commentaryEventSchema.nullable(),
   })),

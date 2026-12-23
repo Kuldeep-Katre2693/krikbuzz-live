@@ -10,7 +10,7 @@ import type { AuthService } from '../services/auth.ts';
 import { createChatRateLimit } from '../services/chat-rate-limit.ts';
 import { createCricketStats } from '../services/cricket-stats.ts';
 
-export function createMatchAiRouter(prisma: PrismaClient, ai: MatchAi, auth: AuthService) {
+export function createMatchAiRouter(prisma: PrismaClient, ai: MatchAi, auth: AuthService, backgroundAvailable?: boolean) {
   const router = Router();
   const history = createAiHistory(prisma);
   const stats = createCricketStats(prisma);
@@ -22,7 +22,8 @@ export function createMatchAiRouter(prisma: PrismaClient, ai: MatchAi, auth: Aut
     if (cycle !== undefined && (typeof cycle !== 'string' || !/^[1-9]\d{0,9}$/.test(cycle) || Number(cycle) > 2_147_483_647)) {
       throw new HttpError(400, 'cycle must be a positive stored cycle number');
     }
-    response.json(await history(request.params.id, cycle === undefined ? undefined : Number(cycle)));
+    const snapshot = await history(request.params.id, cycle === undefined ? undefined : Number(cycle));
+    response.json({ ...snapshot, backgroundAvailable });
   });
   router.post<{ id: string }>('/:id/ask', requireAuthentication(auth), requireRole('fan'), json({ limit: '4kb' }),
     async (request, response) => {

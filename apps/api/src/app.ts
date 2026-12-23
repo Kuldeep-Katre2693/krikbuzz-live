@@ -1,5 +1,6 @@
 import express, { type Router } from 'express';
 import helmet from 'helmet';
+import { extname, join } from 'node:path';
 import { handleError } from './middleware/error.ts';
 import { authRouter } from './routes/auth.ts';
 import { chatRouter } from './routes/chat.ts';
@@ -9,14 +10,30 @@ import type { AuthService } from './services/auth.ts';
 import type { ChatService } from './services/chat.ts';
 import type { MatchService } from './services/matches.ts';
 
-export function createApp(auth?: AuthService, matches?: MatchService, chat?: ChatService, matchAi?: Router) {
+export function createApp(auth?: AuthService, matches?: MatchService, chat?: ChatService, matchAi?: Router, {
+  webDist, trustProxyHops = 0, protectAuth = false,
+}: { webDist?: string; trustProxyHops?: number; protectAuth?: boolean } = {}) {
   const app = express();
-  app.use(helmet());
+  app.set('trust proxy', trustProxyHops || false);
+  app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } } }));
   app.use(healthRouter);
-  if (auth) app.use('/api/auth', authRouter(auth));
+  if (auth) app.use('/api/auth', authRouter(auth, protectAuth));
   if (auth && chat) app.use('/api/matches', chatRouter(auth, chat));
   if (matchAi) app.use('/api/matches', matchAi);
   if (auth && matches) app.use('/api/matches', matchRouter(matches, auth));
+  app.use('/api', (_request, response) => { response.status(404).json({ error: 'API route not found' }); });
+  app.use('/ws', (_request, response) => { response.status(426).set('Upgrade', 'websocket').end(); });
+  if (webDist) {
+    app.use('/assets', express.static(join(webDist, 'assets'), { immutable: true, maxAge: '1y', index: false, redirect: false }));
+    app.use('/assets', (_request, response) => { response.sendStatus(404); });
+    app.use(express.static(webDist, { index: false, redirect: false }));
+    app.get('/{*path}', (request, response, next) => {
+      const path = decodeURIComponent(request.path);
+      if (request.get('Upgrade') || extname(path) || path.split('/').some(segment => segment.startsWith('.'))
+        || !request.accepts('html')) { next(); return; }
+      response.set('Cache-Control', 'no-cache').sendFile(join(webDist, 'index.html'));
+    });
+  }
   app.use(handleError);
 
   return app;

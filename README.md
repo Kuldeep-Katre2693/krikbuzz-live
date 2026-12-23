@@ -283,6 +283,8 @@ The screenshots use the disposable browser fixture with fictional names, deliver
 
 ## Development
 
+For the single-service Render Free configuration, environment settings and manual Neon migrations, see the [deployment guide](docs/DEPLOYMENT.md).
+
 ```powershell
 npm.cmd run dev
 ```
@@ -326,4 +328,4 @@ The build produces compiled JavaScript for the API and shared package and static
 
 ## Status and roadmap
 
-Phase 8 adds the responsive match centre, scorecard, fan interactions and browser verification. Deployment is Phase 9.
+Phase 9A prepares the compiled app and a Free Render Blueprint. The [deployment guide](docs/DEPLOYMENT.md) covers the local checks and the manual public rollout.

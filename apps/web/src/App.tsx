@@ -87,7 +87,8 @@ export function App() {
       <div className="match-grid">
         <div className="primary-column">
           <div hidden={view !== 'match'}>
-            <DeliveryFeed matchId={demoMatchId} balls={balls} commentary={ai.commentary} loading={!match && state !== 'Offline'} />
+            <DeliveryFeed matchId={demoMatchId} balls={balls} commentary={ai.commentary} backgroundAvailable={ai.backgroundAvailable}
+              loading={!match && state !== 'Offline'} />
           </div>
           <div hidden={view !== 'scorecard'}><Scorecard matchId={demoMatchId} match={match} connections={connections} active={view === 'scorecard'} /></div>
           <div hidden={view !== 'predictions'}>
@@ -102,7 +103,7 @@ export function App() {
             <AskPanel matchId={demoMatchId} token={token} onSignIn={onSignIn} chase={Boolean(match?.target && !complete)} />
             <Highlights matchId={demoMatchId} recent={ai.summaries} cycle={match?.cycle.number}
               pending={lastCompleted && match ? { cycleId: match.cycle.id, innings: lastCompleted } : undefined}
-              loading={ai.loading} error={ai.error} retry={ai.retry} />
+              loading={ai.loading} error={ai.error} retry={ai.retry} backgroundAvailable={ai.backgroundAvailable} />
           </div>
         </div>
         <aside className="secondary-column" aria-label="Around the match">
