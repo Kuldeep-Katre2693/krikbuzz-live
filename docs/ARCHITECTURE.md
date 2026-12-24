@@ -121,7 +121,7 @@ The reusable provider uses Groq's Chat Completions API with a bounded deadline. 
 
 `ChatMessage` stores approved text with user and public match foreign keys. After commit, the hub publishes a typed `chat` event to that match using its existing socket backpressure handling. Chat uses its own message ID without moving the ball cursor. Public history is bounded and paginates by timestamp and ID through an indexed query. The browser renders message contents as text and merges REST, POST, and WebSocket results by message ID. Live chat across API processes requires a shared publication channel.
 
-The final 50-viewer mixed-load run delivered all balls and approved chat messages, with a maximum of 2596.15 ms between deliveries overlapping pending moderation. A 3142.19 ms interval occurred outside moderation. All five live Groq checks produced the expected decision. See [Phase 6 measurements](../README.md#phase-6-load-results).
+The Phase 6 isolated 50-viewer mixed-load run delivered all balls and approved chat messages, with a maximum of 2596.15 ms between deliveries overlapping pending moderation. A 3142.19 ms interval occurred outside moderation. All five live Groq checks produced the expected decision. [Phase 6 measurements](benchmarks/earlier-verification.md#phase-6-load-results) · [Final public moderation and availability checks](FINAL_VERIFICATION.md#phase-11c2-ai-availability)
 
 ## Match AI
 

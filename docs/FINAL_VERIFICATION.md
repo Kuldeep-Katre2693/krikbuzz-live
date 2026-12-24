@@ -144,4 +144,23 @@ The local production smoke suite passed compiled offline reload, cache replaceme
 - [Voice input control](screenshots/final/voice-control.png)
 - [Wicket alert controls](screenshots/final/wicket-alerts.png)
 
+## Phase 11D submission verification
+
+The final sequential regression run used a clean tracked-source checkout, a lockfile installation, and two isolated local PostgreSQL databases. All eight migrations applied to both isolated databases. The compiled smoke suite used provider and browser fixtures where applicable. The public results above come from separate live checks.
+
+| Check | Result |
+| --- | --- |
+| `npm ci --include=dev` | Clean Windows installation passed. Node.js 22.23.1, npm 10.9.8. |
+| `npm run typecheck` | Passed. |
+| `npm run test` | 194 tests passed across 15 backend test files. |
+| `npm run test:web` | All seven Playwright browser tests passed. |
+| `npm run test:e2e` | Browser integration against Express and PostgreSQL passed. |
+| `npm run build` | Shared package, API and production web bundle built successfully. |
+| `npm run test:production` | Compiled production smoke passed, including offline/cache update, ordered replay, voice and push fixtures, and simulated provider failure. |
+| `npm run lint`, `npm run prisma:validate` | Both passed. |
+| `npm audit` | Zero known vulnerabilities reported. |
+| `git diff --check` | Passed. |
+
+The [security review](SECURITY.md) found no critical or high findings. The [requirements matrix](REQUIREMENTS.md#requirement-evidence-matrix) records partial per-ball AI coverage and the [scaling analysis](SCALING.md#capacity-beyond-two-backends) separates verified capabilities from the 100,000-viewer design. The submission update is documentation-only. The existing public deployment needs no new rollout for this phase. Benchmark evidence remains intact.
+
 The initial acceptance checks added one fan and one prediction through normal public endpoints. The operator made the cadence correction through a manual deployment on the existing Free service. The AI and installed-app follow-up required no deployment or migration. Deployment expenditure remained **₹0**.
