@@ -15,10 +15,12 @@ import { generateVAPIDKeys } from 'web-push';
 const databaseUrl = new URL(process.env.REDIS_TEST_DATABASE_URL ?? 'postgresql://postgres:fixture@127.0.0.1:5432/krikbuzz_redis_ci');
 const redisUrl = new URL(process.env.REDIS_TEST_URL ?? 'redis://127.0.0.1:6379');
 const container = process.env.REDIS_TEST_CONTAINER_ID;
+const simulatorIntervalMs = Number(process.env.SIMULATOR_INTERVAL_MS ?? '2300');
 assert.equal(databaseUrl.hostname, '127.0.0.1');
 assert.equal(databaseUrl.pathname, '/krikbuzz_redis_ci');
 assert.equal(redisUrl.hostname, '127.0.0.1');
 assert.match(container ?? '', /^[a-f0-9]{12,64}$/);
+assert(Number.isInteger(simulatorIntervalMs) && simulatorIntervalMs > 100 && simulatorIntervalMs <= 3000);
 
 const pg = new Client({ connectionString: databaseUrl.href, connectionTimeoutMillis: 5000 });
 const secret = randomBytes(48).toString('base64');
@@ -65,7 +67,7 @@ async function startInstance() {
   ], {
     env: {
       ...process.env, NODE_ENV: 'production', PORT: String(address.port), JWT_SECRET: secret, DATABASE_URL: databaseUrl.href,
-      REDIS_URL: redisUrl.href, REDIS_CHANNEL_NAMESPACE: namespace, SIMULATOR_ENABLED: 'true', SIMULATOR_INTERVAL_MS: '2300',
+      REDIS_URL: redisUrl.href, REDIS_CHANNEL_NAMESPACE: namespace, SIMULATOR_ENABLED: 'true', SIMULATOR_INTERVAL_MS: String(simulatorIntervalMs),
       AI_WORKER_ENABLED: 'true', GROQ_API_KEY: 'production-smoke-fixture', AI_MODEL: 'openai/gpt-oss-20b',
       AI_REQUESTS_PER_DAY: '100', AI_REQUESTS_PER_MINUTE: '60', AI_CONCURRENCY: '4',
       AI_COMMENTARY_REQUESTS_PER_DAY: '40', AI_SUMMARY_REQUESTS_PER_DAY: '10',
@@ -276,7 +278,7 @@ try {
   `);
   sequences.rows.forEach((row, index) => assert.equal(row.seq, index + 1));
   const minimumInterval = Math.min(...sequences.rows.flatMap(row => row.interval === null ? [] : [row.interval]));
-  assert(minimumInterval >= 2200, 'competing automatic simulators must not generate an extra ball within a scheduled turn');
+  assert(minimumInterval >= simulatorIntervalMs - 100, 'competing automatic simulators must not generate an extra ball within a scheduled turn');
   const quota = (await pg.query<{ featureRequests: { feature: string }[]; requests: Date[] }>(
     `SELECT "featureRequests", requests FROM "AiQuota" WHERE id = 'groq'`)).rows[0]!;
   const completed = (await pg.query<{ commentary: number; summaries: number; retried: number }>(`
@@ -302,7 +304,7 @@ try {
   assert.equal(acceptedPushes, expectedPushes);
   console.log(JSON.stringify({ pushWorkersEnabled: 2, acceptedEncryptedFixturePushes: acceptedPushes }));
   assert([left, right, switched, other].every(viewer => !viewer.error));
-  console.log(JSON.stringify({ persistedBalls: sequences.rowCount, minimumTransactionStartIntervalMs: minimumInterval,
+  console.log(JSON.stringify({ simulatorIntervalMs, persistedBalls: sequences.rowCount, minimumTransactionStartIntervalMs: minimumInterval,
     simulatorFailover: true, settledPredictions: 1, globalQuota: { asks: count('ask'), moderation: count('moderation'),
       commentary: completed.commentary, summaries: completed.summaries }, completedJobsRetried: completed.retried }, null, 2));
 } catch (error) {
