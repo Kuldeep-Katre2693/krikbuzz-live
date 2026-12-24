@@ -12,6 +12,9 @@ import { createApp } from './app.ts';
 import { defaultAiModel, readDatabaseUrl, readEnv, readJwtSecret } from './config/env.ts';
 import { createPrismaClient } from './lib/prisma.ts';
 import { clockTime, serverClockId } from './lib/server-clock.ts';
+import { wicketPushRouter } from './push/router.ts';
+import { createWebPushTransport, readVapid } from './push/transport.ts';
+import { createWicketPushWorker, startWicketPushWorker } from './push/worker.ts';
 import { createEventBus } from './realtime/bus.ts';
 import { attachBallHub } from './realtime/hub.ts';
 import { createMatchAiRouter } from './routes/match-ai.ts';
@@ -30,6 +33,7 @@ const {
 } = readEnv();
 const secret = readJwtSecret();
 const databaseUrl = readDatabaseUrl();
+const vapid = readVapid(process.env);
 const production = NODE_ENV === 'production';
 const webDist = production ? fileURLToPath(new URL('../../web/dist/', import.meta.url)) : undefined;
 if (webDist) {
@@ -44,9 +48,10 @@ const budget = createAiBudget({ ...aiLimits, concurrency: AI_CONCURRENCY }, Date
 try {
   await bootstrapDemo(prisma);
   await budget.restore();
+  if (vapid) await prisma.wicketPush.findFirst({ select: { ballId: true } });
 } catch (error) {
   await prisma.$disconnect();
-  console.error('Unable to initialize the demo match or AI quota. Check PostgreSQL connectivity and applied migrations.',
+  console.error('Unable to initialize the demo match or background services. Check PostgreSQL connectivity and applied migrations.',
     error instanceof Error ? error.name : 'Unknown error');
   process.exit(1);
 }
@@ -69,7 +74,7 @@ function publishBall(ball: BallEvent, updates: MatchCommitUpdates) {
   cadence.maxAllocationMs = Math.max(cadence.maxAllocationMs, updates.allocationMs ?? 0);
   cadence.maxPublicationMs = Math.max(cadence.maxPublicationMs, performance.now() - started);
 }
-const matches = createMatchService(prisma, undefined, publishBall);
+const matches = createMatchService(prisma, undefined, publishBall, Boolean(vapid));
 const provider = budget.wrap(createGroqProvider({ apiKey: GROQ_API_KEY, timeoutMs: AI_REQUEST_TIMEOUT_MS, observe: budget.observe }));
 const ai = createMatchAi(provider, AI_MODEL || defaultAiModel);
 const chat = createChatService(prisma, createModerator(provider, AI_MODERATION_MODEL || AI_MODEL || defaultAiModel),
@@ -78,6 +83,7 @@ const auth = createAuthService(prismaUsers(prisma), secret);
 const backgroundAvailable = Boolean(AI_WORKER_ENABLED && GROQ_API_KEY);
 const app = createApp(auth, matches, chat, createMatchAiRouter(prisma, ai, auth, backgroundAvailable), {
   webDist, trustProxyHops: TRUST_PROXY_HOPS, protectAuth: production, realtimeStatus: () => bus.status(),
+  wicketPush: wicketPushRouter(prisma, auth, vapid?.publicKey),
 });
 const server = createServer({ headersTimeout: 10_000, requestTimeout: 15_000, connectionsCheckingInterval: 5000 }, app);
 const hub = attachBallHub(server, matches, { readLeaderboard: matches.predictions.leaderboard });
@@ -101,12 +107,13 @@ reconcileTimer?.unref();
 // Automatic deliveries have one reserved database connection. Fan requests and
 // background inference bookkeeping use the main pool.
 const simulatorDb = SIMULATOR_ENABLED ? createPrismaClient(databaseUrl, 1) : undefined;
-const simulator = simulatorDb ? startSimulator(createMatchService(simulatorDb, undefined, publishBall), SIMULATOR_INTERVAL_MS, delay => {
+const simulator = simulatorDb ? startSimulator(createMatchService(simulatorDb, undefined, publishBall, Boolean(vapid)), SIMULATOR_INTERVAL_MS, delay => {
   cadence.maxSchedulerDelayMs = Math.max(cadence.maxSchedulerDelayMs, delay);
 }) : undefined;
 const worker = createAiWorker(prisma, ai, { availableIn: feature => budget.availableIn('background', feature), publish: bus.publish,
   prioritizeLive: true, idleWaitMs: SIMULATOR_INTERVAL_MS });
 const runningAi = backgroundAvailable ? startAiWorker(worker) : undefined;
+const runningPush = vapid ? startWicketPushWorker(createWicketPushWorker(prisma, createWebPushTransport(vapid))) : undefined;
 let pruning: Promise<unknown> | undefined;
 let reporting: Promise<unknown> | undefined;
 const reportTimer = setInterval(() => {
@@ -131,7 +138,7 @@ function shutdown() {
   clearInterval(reportTimer);
   clearInterval(reconcileTimer);
   const stopped = new Promise<void>(resolve => { server.close(() => resolve()); });
-  void Promise.all([simulator?.stop(), runningAi?.stop(), hub.close(), stopped, pruning, reporting, reconciling])
+  void Promise.all([simulator?.stop(), runningAi?.stop(), runningPush?.stop(), hub.close(), stopped, pruning, reporting, reconciling])
     .finally(() => bus.close())
     .then(() => Promise.all([prisma.$disconnect(), simulatorDb?.$disconnect()]))
     .catch(() => {

@@ -63,6 +63,12 @@ abbr[title] { text-decoration: none; }
 .app-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; margin-top: 22px; padding-block: 15px 26px; border-top: 1px solid var(--border); color: var(--muted); font-size: .78rem; }
 .offline-notice { margin-block: 12px; padding: 10px 14px; border: 1px solid #536341; border-radius: 10px; background: #182219; color: #e3f2d9; }
 .offline-notice p { margin: 3px 0; }
+.wicket-alerts { margin-block: 10px; color: var(--muted); }
+.wicket-alerts summary { width: fit-content; cursor: pointer; color: var(--lime); padding: 8px 0; }
+.wicket-alerts summary svg { vertical-align: text-bottom; }
+.wicket-alerts[open] { max-width: 40rem; background: var(--surface); border-radius: 10px; padding: 6px 12px 12px; }
+.wicket-alerts p { margin-block: 6px; }
+.wicket-alerts button { margin: 4px 8px 0 0; }
 .pwa-controls { max-width: 28rem; }
 .pwa-controls summary { cursor: pointer; color: var(--lime); padding-block: 6px; }
 

@@ -58,3 +58,7 @@ jobs:
           REDIS_TEST_DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/krikbuzz_redis_ci
           REDIS_TEST_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
           REDIS_TEST_CONTAINER_ID: ${{ job.services.redis.id }}
+      - name: Verify deterministic wicket outbox coordination
+        run: npm run test -w @krikbuzz/api -- test/wicket-push.test.ts
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/krikbuzz_redis_ci

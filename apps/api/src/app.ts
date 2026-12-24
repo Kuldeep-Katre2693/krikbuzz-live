@@ -11,9 +11,9 @@ import type { ChatService } from './services/chat.ts';
 import type { MatchService } from './services/matches.ts';
 
 export function createApp(auth?: AuthService, matches?: MatchService, chat?: ChatService, matchAi?: Router, {
-  webDist, trustProxyHops = 0, protectAuth = false, realtimeStatus,
+  webDist, trustProxyHops = 0, protectAuth = false, realtimeStatus, wicketPush,
 }: { webDist?: string; trustProxyHops?: number; protectAuth?: boolean;
-  realtimeStatus?: () => { transport: 'local' | 'redis'; status: 'ready' | 'degraded' } } = {}) {
+  realtimeStatus?: () => { transport: 'local' | 'redis'; status: 'ready' | 'degraded' }; wicketPush?: Router } = {}) {
   const app = express();
   app.set('trust proxy', trustProxyHops || false);
   app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } } }));
@@ -25,6 +25,7 @@ export function createApp(auth?: AuthService, matches?: MatchService, chat?: Cha
   if (auth) app.use('/api/auth', authRouter(auth, protectAuth));
   if (auth && chat) app.use('/api/matches', chatRouter(auth, chat));
   if (matchAi) app.use('/api/matches', matchAi);
+  if (wicketPush) app.use('/api/matches', wicketPush);
   if (auth && matches) app.use('/api/matches', matchRouter(matches, auth));
   app.use('/api', (_request, response) => { response.status(404).json({ error: 'API route not found' }); });
   app.use('/ws', (_request, response) => { response.status(426).set('Upgrade', 'websocket').end(); });

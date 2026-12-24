@@ -4,6 +4,7 @@ import type { Prisma, PrismaClient } from '../generated/prisma/client.ts';
 import { HttpError } from '../lib/http-error.ts';
 import { clockTime } from '../lib/server-clock.ts';
 import { sqlSchema } from '../lib/prisma.ts';
+import { wicketAlertTtlMs } from '../push/transport.ts';
 import { latestInnings, readCycles, reserveNextCycle } from './cycles.ts';
 import { createCricketStats } from './cricket-stats.ts';
 import { createPredictionService, predictionWindow, settleOver } from './predictions.ts';
@@ -57,6 +58,7 @@ export function createMatchService(
   prisma: PrismaClient,
   chooseOutcome = randomOutcome,
   onCommitted?: (ball: BallEvent, updates: MatchCommitUpdates) => void,
+  wicketPushEnabled = false,
 ) {
   const schema = sqlSchema(prisma);
   async function generate(id: string, intervalMs?: number): Promise<BallEvent | null> {
@@ -123,6 +125,9 @@ export function createMatchService(
           batterId: batter.id, bowlerId: bowler.id, dismissedPlayerId,
         },
       });
+      if (ball.isWicket && wicketPushEnabled) {
+        await tx.wicketPush.create({ data: { ballId: ball.id, expiresAt: new Date(ball.createdAt.getTime() + wicketAlertTtlMs) } });
+      }
       const overFinished = ball.isLegal && ball.ballInOver === ballsPerOver;
       const inningsFinished = result.innings.completed;
       const updates: MatchCommitUpdates = { leaderboardChanged: false, allocationMs, transactionStartMs: allocating - started };

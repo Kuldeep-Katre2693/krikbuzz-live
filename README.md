@@ -264,6 +264,8 @@ An earlier mixed run measured a 3217.47 ms delivery interval. Combining the auto
 
 ## Match centre
 
+See [wicket alerts](docs/NOTIFICATIONS.md) for enabling Web Push and testing delivery with the match page closed.
+
 See [install and offline use](docs/PWA.md) for the production PWA and offline verification.
 
 Open the Vite app to watch the simulated T20 match. **Match** shows the scoreboard, recent balls and the ball-by-ball feed. **Scorecard** shows batting and bowling for both innings of the current cycle. **Predict**, **Standings**, **Chat** and **Match AI** open the fan features. Viewers can follow the match and read chat, standings and highlights publicly. A fan account is required to submit a pick, send a message or ask a question.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,6 +10,7 @@ import {
 } from '@krikbuzz/shared';
 import { Client } from 'pg';
 import { WebSocket } from 'ws';
+import { generateVAPIDKeys } from 'web-push';
 
 const databaseUrl = new URL(process.env.REDIS_TEST_DATABASE_URL ?? 'postgresql://postgres:fixture@127.0.0.1:5432/krikbuzz_redis_ci');
 const redisUrl = new URL(process.env.REDIS_TEST_URL ?? 'redis://127.0.0.1:6379');
@@ -22,6 +23,8 @@ assert.match(container ?? '', /^[a-f0-9]{12,64}$/);
 const pg = new Client({ connectionString: databaseUrl.href, connectionTimeoutMillis: 5000 });
 const secret = randomBytes(48).toString('base64');
 const namespace = `ci-${randomUUID()}`;
+const vapid = generateVAPIDKeys();
+let acceptedPushes = 0;
 const match = '/api/matches/demo';
 const instances: { origin: string; clockId: string; process: ReturnType<typeof spawn>; logs: string[] }[] = [];
 const sockets: WebSocket[] = [];
@@ -57,7 +60,8 @@ async function startInstance() {
   await new Promise<void>(resolve => reservation.close(() => resolve()));
   const origin = `http://127.0.0.1:${address.port}`;
   const child = spawn(process.execPath, [
-    '--import', new URL('../fixtures/production-groq.ts', import.meta.url).href, 'apps/api/dist/server.js',
+    '--import', new URL('../fixtures/production-groq.ts', import.meta.url).href,
+    '--import', new URL('../fixtures/production-push.ts', import.meta.url).href, 'apps/api/dist/server.js',
   ], {
     env: {
       ...process.env, NODE_ENV: 'production', PORT: String(address.port), JWT_SECRET: secret, DATABASE_URL: databaseUrl.href,
@@ -66,6 +70,7 @@ async function startInstance() {
       AI_REQUESTS_PER_DAY: '100', AI_REQUESTS_PER_MINUTE: '60', AI_CONCURRENCY: '4',
       AI_COMMENTARY_REQUESTS_PER_DAY: '40', AI_SUMMARY_REQUESTS_PER_DAY: '10',
       AI_ASK_REQUESTS_PER_DAY: '3', AI_MODERATION_REQUESTS_PER_DAY: '10',
+      VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey, VAPID_SUBJECT: 'mailto:push@example.test',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -73,6 +78,7 @@ async function startInstance() {
   instances.push(instance);
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {
     instance.logs.push(String(chunk));
+    acceptedPushes += String(chunk).split('Wicket push transport fixture accepted one encrypted request.').length - 1;
     if (instance.logs.length > 30) instance.logs.shift();
   });
   await until(async () => {
@@ -172,6 +178,14 @@ try {
   };
   const first = await signup(a.origin, 'Alice');
   const second = await signup(b.origin, 'Bob');
+  const subscriptionKey = createECDH('prime256v1');
+  subscriptionKey.generateKeys();
+  const registered = await fetch(a.origin + match + '/notifications', {
+    method: 'PUT', headers: { Authorization: `Bearer ${first.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ endpoint: 'https://fcm.googleapis.com/fcm/send/krikbuzz-integration-fixture',
+      keys: { p256dh: subscriptionKey.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') } }),
+  });
+  assert.equal(registered.status, 204);
   const window = predictionWindowSchema.parse((await api(a.origin, match + '/prediction-window')).body);
   assert(window.target);
   const pick = { ...window.target, cycleId: window.cycleId, bucket: '0-5' };
@@ -278,6 +292,15 @@ try {
   assert.equal(completed.retried, 0);
   assert.equal(quota.requests.length, quota.featureRequests.length);
   assert.equal(await latest(), sequences.rowCount);
+  const expectedPushes = (await pg.query<{ count: number }>(`
+    SELECT count(*)::int AS count FROM "Ball" ball JOIN "PushSubscription" subscription
+      ON subscription."matchId" = ball."matchId" AND subscription."createdAt" <= ball."createdAt"
+    WHERE ball."isWicket"
+      AND NOT EXISTS (SELECT "ballId" FROM "WicketPush" WHERE "ballId" = ball.id)
+      AND NOT EXISTS (SELECT "ballId" FROM "WicketPushDelivery" WHERE "ballId" = ball.id)
+  `)).rows[0]!.count;
+  assert.equal(acceptedPushes, expectedPushes);
+  console.log(JSON.stringify({ pushWorkersEnabled: 2, acceptedEncryptedFixturePushes: acceptedPushes }));
   assert([left, right, switched, other].every(viewer => !viewer.error));
   console.log(JSON.stringify({ persistedBalls: sequences.rowCount, minimumTransactionStartIntervalMs: minimumInterval,
     simulatorFailover: true, settledPredictions: 1, globalQuota: { asks: count('ask'), moderation: count('moderation'),

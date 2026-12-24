@@ -11,9 +11,9 @@ export function chatRetryAfter(now: Date, newestAttempts: readonly Date[]) {
   return Math.max(0, Math.ceil((fifthNewest.getTime() + windowMs - now.getTime()) / 1000));
 }
 
-export function createChatRateLimit(prisma: PrismaClient, scope: 'chat' | 'ask' = 'chat') {
+export function createChatRateLimit(prisma: PrismaClient, scope: 'chat' | 'ask' | 'push' = 'chat') {
   const schema = sqlSchema(prisma);
-  const limit = scope === 'chat' ? chatAttemptLimit : 3;
+  const limit = scope === 'chat' ? chatAttemptLimit : scope === 'ask' ? 3 : 12;
   const period = scope === 'chat' ? windowMs : 60_000;
   return {
     async reserve(userId: string) {

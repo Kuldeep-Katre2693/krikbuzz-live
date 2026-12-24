@@ -19,6 +19,13 @@ services:
         generateValue: true
       - key: GROQ_API_KEY
         sync: false
+      # Optional as a group. Existing Render services can set these manually after migration.
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false
       - key: DATABASE_POOL_MAX
         value: "6"
       - key: TRUST_PROXY_HOPS

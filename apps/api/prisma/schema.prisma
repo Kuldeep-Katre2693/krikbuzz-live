@@ -24,6 +24,7 @@ model User {
   predictions  Prediction[]
   chatMessages ChatMessage[]
   chatAttempts ChatAttempt[]
+  pushSubscriptions PushSubscription[]
 }
 
 enum ExtraType {
@@ -64,6 +65,7 @@ model Match {
   cycles     MatchCycle[]
   balls      Ball[]
   chatMessages ChatMessage[]
+  pushSubscriptions PushSubscription[]
 }
 
 model MatchCycle {
@@ -124,6 +126,8 @@ model Ball {
   bowler            Player     @relation("Bowler", fields: [bowlerId], references: [id])
   dismissedPlayer   Player?    @relation("Dismissed", fields: [dismissedPlayerId], references: [id])
   commentaryJob     AiJob?
+  wicketPush        WicketPush?
+  pushDeliveries    WicketPushDelivery[]
 
   @@unique([matchId, seq])
   @@index([inningsId, seq])
@@ -220,4 +224,45 @@ model AiQuota {
   requests        DateTime[] @default([])
   blockedUntil    DateTime?
   featureRequests Json       @default("[]")
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  matchId   String
+  endpoint  String   @unique @db.VarChar(2048)
+  p256dh    String   @db.VarChar(87)
+  auth      String   @db.VarChar(22)
+  createdAt DateTime @default(now())
+  expiresAt DateTime?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match     Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  deliveries WicketPushDelivery[]
+
+  @@index([matchId, createdAt])
+  @@index([userId])
+}
+
+model WicketPush {
+  ballId    String @id
+  expiresAt DateTime
+  ball      Ball @relation(fields: [ballId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+}
+
+model WicketPushDelivery {
+  ballId         String
+  subscriptionId String
+  expiresAt      DateTime
+  availableAt    DateTime
+  attempts       Int @default(0)
+  leaseToken     String?
+  ball           Ball @relation(fields: [ballId], references: [id], onDelete: Cascade)
+  subscription   PushSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@id([ballId, subscriptionId])
+  @@index([availableAt])
+  @@index([expiresAt])
+  @@index([subscriptionId])
 }

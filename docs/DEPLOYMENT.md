@@ -55,6 +55,8 @@ If using the dashboard without a Blueprint, create a **New → Web Service**. Se
 
 ## Environment variables
 
+Wicket Web Push uses the optional `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` variables. Keep the private key in Render's Environment settings. Set all three only after applying migration `20261224160000_wicket_web_push` and verifying migration status and schema drift. Leaving the values unset keeps wicket alerts disabled. See the [key-generation and verification instructions](NOTIFICATIONS.md).
+
 | Name | Where to set it | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | Render secret | Required pooled runtime connection. |

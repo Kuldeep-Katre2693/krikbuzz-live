@@ -12,8 +12,11 @@ import {
 } from '@krikbuzz/shared';
 import { createPrismaClient } from '../../api/src/lib/prisma.ts';
 import { hashPassword } from '../../api/src/services/passwords.ts';
+import { createMatchService } from '../../api/src/services/matches.ts';
+import { generateFixtureVapid } from '../../api/test/fixtures/vapid-fixture.ts';
 import { verifyOffline } from './offline-smoke.ts';
 import { verifyVoice } from './voice-smoke.ts';
+import { verifyPush } from './push-smoke.ts';
 
 const dbUrl = process.env.PRODUCTION_SMOKE_DATABASE_URL;
 function isLocalDatabase(value: string) {
@@ -34,6 +37,8 @@ const admin = { email: 'phase9-admin@example.test', password: 'fixture-steward-p
 const details = { email: 'phase9-fan@example.test', password: 'fixture-viewer-password', name: 'Phase 9 Fan' };
 const compiled = fileURLToPath(new URL('../../api/dist/server.js', import.meta.url));
 const providerFixture = new URL('../../api/test/fixtures/production-groq.ts', import.meta.url).href;
+const pushFixture = new URL('../../api/test/fixtures/production-push.ts', import.meta.url).href;
+const vapid = generateFixtureVapid();
 
 async function waitFor<T>(read: () => Promise<T>, isReady: (value: T) => boolean, description: string) {
   const until = Date.now() + 18_000;
@@ -52,13 +57,15 @@ async function call(path: string, options?: { body: object; token?: string }) {
   } : { signal: AbortSignal.timeout(8000) });
 }
 
-async function launch(withAi: boolean) {
-  const child = spawn(process.execPath, [...(withAi ? ['--import', providerFixture] : []), compiled], {
+async function launch(withAi: boolean, withPush = false) {
+  const child = spawn(process.execPath, [...(withAi ? ['--import', providerFixture] : []), '--import', pushFixture, compiled], {
     env: {
       ...process.env, NODE_ENV: 'production', PORT: String(port), DATABASE_URL: dbUrl, JWT_SECRET: secret,
       DATABASE_POOL_MAX: '6', TRUST_PROXY_HOPS: '0', GROQ_API_KEY: withAi ? 'production-smoke-fixture' : '',
       AI_CONCURRENCY: '2', AI_WORKER_ENABLED: 'true', AI_MODEL: 'openai/gpt-oss-20b', AI_MODERATION_MODEL: '',
       AI_REQUESTS_PER_DAY: '100', AI_REQUESTS_PER_MINUTE: '10', SIMULATOR_ENABLED: 'true', SIMULATOR_INTERVAL_MS: '2300',
+      VAPID_PUBLIC_KEY: withPush ? vapid.publicKey : '', VAPID_PRIVATE_KEY: withPush ? vapid.privateKey : '',
+      VAPID_SUBJECT: withPush ? 'mailto:push@example.test' : '',
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -122,6 +129,8 @@ try {
   const login = await call('/api/auth/login', { body: { email: details.email, password: details.password } });
   assert.equal(login.status, 200);
   const token = (await login.json()).token as string;
+  const noPush = await fetch(origin + matchPath + '/notifications', { headers: { Authorization: `Bearer ${token}` } });
+  assert.deepEqual(await noPush.json(), { available: false });
   assert.equal((await call(matchPath + '/simulate', { body: {}, token })).status, 403);
   const adminLogin = await call('/api/auth/login', { body: admin });
   assert.equal(adminLogin.status, 200);
@@ -159,7 +168,7 @@ try {
   stop = undefined;
   await expect(page.locator('.connection')).toHaveText(/Reconnecting|Offline/);
   const before = await db.match.findUniqueOrThrow({ where: { id: 'demo' } });
-  stop = await launch(false);
+  stop = await launch(false, true);
   await expect(page.locator('.connection')).toHaveText('Live', { timeout: 15_000 });
   assert.ok(subscriptions.length > connectionCount);
   const after = await (await call(`${matchPath}/balls?since=${before.latestSeq}`)).json();
@@ -181,6 +190,10 @@ try {
     for (let caughtUp = 0; caughtUp < 65; caughtUp++) {
       assert.equal((await call(matchPath + '/simulate', { body: {}, token: adminToken })).status, 201);
     }
+  });
+  await verifyPush(browser, origin, { email: details.email, password: details.password }, token, vapid.publicKey, async () => {
+    const wickets = createMatchService(db, freeHit => freeHit ? { kind: 'legal', runs: 0 } : { kind: 'wicket' }, undefined, true);
+    if (!(await wickets.simulate('demo')).isWicket) assert((await wickets.simulate('demo')).isWicket);
   });
   console.log('Compiled production smoke passed (Express, Edge/Chromium, PostgreSQL, WebSocket restart and fixture Groq).');
 } finally {

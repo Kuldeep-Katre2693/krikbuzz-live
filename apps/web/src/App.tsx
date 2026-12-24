@@ -16,6 +16,7 @@ import { Scorecard } from './Scorecard';
 import { PanelHeading } from './ui';
 import { useBallFeed } from './useBallFeed';
 import { usePredictions } from './usePredictions';
+import { WicketAlerts } from './WicketAlerts';
 
 const navigation = [
   { id: 'match', label: 'Match', icon: Activity },
@@ -49,8 +50,15 @@ export function App() {
 
   useEffect(() => {
     function update() { setView(currentView()); }
+    function fromWorker(event: MessageEvent) {
+      if (event.source === navigator.serviceWorker?.controller && event.data?.type === 'open-wicket-match') location.hash = 'match';
+    }
     window.addEventListener('hashchange', update);
-    return () => window.removeEventListener('hashchange', update);
+    navigator.serviceWorker?.addEventListener('message', fromWorker);
+    return () => {
+      window.removeEventListener('hashchange', update);
+      navigator.serviceWorker?.removeEventListener('message', fromWorker);
+    };
   }, []);
 
   function closeAuth() { setAuth(undefined); }
@@ -82,6 +90,7 @@ export function App() {
 
     <main className={`shell app-main${view === 'match' ? '' : ' section-view'}`} id="main-content" tabIndex={-1}>
       <Scoreboard match={match} balls={balls} state={state} retry={feed.retry} />
+      {token && <WicketAlerts key={session?.user.id} matchId={demoMatchId} token={token} online={accountAvailable} />}
       {!live && <div className="offline-notice" role="status">
         <p>{!feed.browserOnline ? 'Your device is offline.' : state === 'Offline' ? 'The match server is unavailable. Retrying.' : 'Connecting to the match server.'}{match && feed.updatedAt &&
           <> Showing saved match data. Last updated <time dateTime={feed.updatedAt}>{new Date(feed.updatedAt).toLocaleString()}</time>.</>}</p>
