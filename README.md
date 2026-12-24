@@ -139,6 +139,8 @@ On Groq `openai/gpt-oss-20b`, cheering and cricket criticism were approved in 10
 
 ## Match AI
 
+See [voice input for Ask the Match](docs/VOICE.md) for browser compatibility, privacy and verification.
+
 | Endpoint | Behavior |
 | --- | --- |
 | `GET /api/matches/demo/ai` | Public snapshot of the latest 20 commentary states and 10 completed innings with their summary states. Use `?cycle=<number>` to retrieve summaries from an older cycle. |

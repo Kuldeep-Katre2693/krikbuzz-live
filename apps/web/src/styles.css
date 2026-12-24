@@ -257,6 +257,12 @@ fieldset:disabled .bucket:not(.selected) { opacity: .76; }
 .input-and-action { display: flex; gap: 7px; }
 .input-and-action input { flex: 1 1 auto; min-width: 0; width: 0; }
 .input-and-action button { flex: none; }
+.voice-button { min-width: 44px; min-height: 44px; }
+.voice-active { color: var(--lime); border-color: var(--lime); }
+.voice-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.voice-status p { margin: 0; }
+.voice-status p:empty { display: none; }
+.voice-status button { min-height: 44px; }
 .message-form small { color: var(--muted); }
 input:not([type="radio"]) { background: #0c1422; color: var(--text); border: 1px solid #475771; border-radius: 8px; padding: 9px 10px; min-height: 44px; font-size: 1rem; }
 input::placeholder { color: #97a6b9; font-size: .84rem; }

@@ -1,12 +1,14 @@
 import {
   askAnswerSchema, matchAiSnapshotSchema, type MatchAiEvent, type MatchAiSnapshot,
 } from '@krikbuzz/shared';
-import { ChevronLeft, ChevronRight, Sparkles, WandSparkles } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { ChevronLeft, ChevronRight, Mic, Sparkles, Square, WandSparkles } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import { api, ApiError, matchPath, postJson, retryHint } from './api';
 import { Loading, Notice, PanelHeading, SignInPrompt } from './ui';
+import { useSpeechRecognition } from './useSpeechRecognition';
 
 const examples = ['Who is the top scorer?', 'What is the current run rate?', 'Who has taken the most wickets?'];
+const questionLimit = 300;
 
 export function useMatchAi(matchId: string, connections: number, updates: MatchAiEvent[], completedInnings: string) {
   const [snapshot, setSnapshot] = useState<MatchAiSnapshot>();
@@ -43,20 +45,28 @@ async function readAi(matchId: string, signal: AbortSignal, cycle?: number) {
   return matchAiSnapshotSchema.parse(await api(`${matchPath(matchId)}/ai${cycle === undefined ? '' : `?cycle=${cycle}`}`, { signal }));
 }
 
-export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase, canSubmit }: {
-  matchId: string; token?: string; onSignIn?: () => void; chase: boolean; canSubmit: boolean;
+export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase, canSubmit, active, question, setQuestion }: {
+  matchId: string; token?: string; onSignIn?: () => void; chase: boolean; canSubmit: boolean; active: boolean;
+  question: string; setQuestion: Dispatch<SetStateAction<string>>;
 }) {
-  const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
   const [error, setError] = useState('');
   const [asking, setAsking] = useState(false);
   const request = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const voice = useSpeechRecognition(Boolean(token && active && canSubmit && !asking), questionLimit, transcript => {
+    setQuestion(previous => {
+      const separator = previous && !/\s$/.test(previous) ? ' ' : '';
+      if (previous.length + separator.length >= questionLimit) return previous;
+      return (previous + separator + transcript).slice(0, questionLimit).replace(/[\uD800-\uDBFF]$/, '');
+    });
+  });
+  const speaking = voice.stage !== 'idle';
   useEffect(() => () => request.current?.abort(), []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSubmit || !navigator.onLine || !token || request.current || !question.trim()) return;
+    if (!canSubmit || !navigator.onLine || !token || request.current || speaking || !question.trim()) return;
     const controller = new AbortController();
     request.current = controller;
     setAsking(true);
@@ -88,9 +98,23 @@ export const AskPanel = memo(function AskPanel({ matchId, token, onSignIn, chase
       {token ? <form className="message-form" onSubmit={submit}>
         <label htmlFor="match-question">Your question</label>
         <div className="input-and-action">
-          <input ref={input} id="match-question" value={question} maxLength={300} readOnly={asking} required
+          <input ref={input} id="match-question" value={question} maxLength={questionLimit} readOnly={asking} required
             placeholder="Ask about a player, score or innings…" onChange={event => setQuestion(event.target.value)} />
-          <button className="button button-primary" disabled={!canSubmit || asking || !question.trim()}>{asking ? 'Checking…' : 'Ask'} <Sparkles size={16} aria-hidden="true" /></button>
+          {voice.supported && <button type="button" className={`icon-button voice-button${speaking ? ' voice-active' : ''}`}
+            aria-label={speaking ? 'Stop listening' : 'Start voice input'} aria-describedby="voice-help"
+            disabled={!canSubmit || asking || voice.stage === 'starting' || voice.stage === 'stopping' || (!speaking && question.length >= questionLimit)}
+            onClick={speaking ? voice.stop : voice.start}>
+            {speaking ? <Square size={17} aria-hidden="true" /> : <Mic size={19} aria-hidden="true" />}
+          </button>}
+          <button className="button button-primary" disabled={!canSubmit || asking || speaking || !question.trim()}>{asking ? 'Checking…' : 'Ask'} <Sparkles size={16} aria-hidden="true" /></button>
+        </div>
+        <small id="voice-help">{voice.supported
+          ? 'Voice input is available when live. Your browser may send audio to an online speech service.'
+          : 'Voice input is unavailable in this browser. You can still type your question.'}</small>
+        <div className="voice-status">
+          <p role="status">{voice.stage === 'starting' ? 'Starting microphone…' : voice.stage === 'listening' ? 'Listening…'
+            : voice.stage === 'stopping' ? 'Finishing voice input…' : voice.message}</p>
+          {speaking && <button type="button" className="text-button" onClick={() => voice.cancel()}>Cancel voice input</button>}
         </div>
       </form> : <SignInPrompt onSignIn={onSignIn} action="Sign in to ask a question." />}
       {asking && <p role="status" className="muted">Checking the stored match data…</p>}

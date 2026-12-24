@@ -34,6 +34,7 @@ export function App() {
   const [view, setView] = useState(currentView);
   const [session, setSession] = useState<AuthResponse>();
   const [auth, setAuth] = useState<'login' | 'signup'>();
+  const [question, setQuestion] = useState('');
   const signIn = useCallback(() => setAuth('login'), []);
   const token = session?.user.role === 'fan' ? session.token : undefined;
   const feed = useBallFeed();
@@ -109,7 +110,8 @@ export function App() {
           <div hidden={view !== 'chat'}><ChatPanel matchId={demoMatchId} live={chatMessages} token={token} connections={connections}
             onSignIn={live ? onSignIn : undefined} active={view === 'chat'} canSubmit={live} /></div>
           <div className="panel-stack" hidden={view !== 'match-ai'}>
-            <AskPanel matchId={demoMatchId} token={token} onSignIn={live ? onSignIn : undefined} chase={Boolean(match?.target && !complete)} canSubmit={live} />
+            <AskPanel key={session?.user.id ?? 'guest'} matchId={demoMatchId} token={token} onSignIn={live ? onSignIn : undefined}
+              chase={Boolean(match?.target && !complete)} canSubmit={live} active={view === 'match-ai'} question={question} setQuestion={setQuestion} />
             <Highlights matchId={demoMatchId} recent={ai.summaries} cycle={match?.cycle.number}
               pending={lastCompleted && match ? { cycleId: match.cycle.id, innings: lastCompleted } : undefined}
               loading={ai.loading} error={ai.error} retry={ai.retry} backgroundAvailable={ai.backgroundAvailable} />

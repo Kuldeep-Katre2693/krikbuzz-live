@@ -13,6 +13,7 @@ import {
 import { createPrismaClient } from '../../api/src/lib/prisma.ts';
 import { hashPassword } from '../../api/src/services/passwords.ts';
 import { verifyOffline } from './offline-smoke.ts';
+import { verifyVoice } from './voice-smoke.ts';
 
 const dbUrl = process.env.PRODUCTION_SMOKE_DATABASE_URL;
 function isLocalDatabase(value: string) {
@@ -153,6 +154,7 @@ try {
   assert.ok(ladder.leaderboard.some(row => row.userId === session.user.id && row.settledPredictions === 1));
 
   const connectionCount = subscriptions.length;
+  await verifyVoice(browser, origin, { email: details.email, password: details.password });
   await stop();
   stop = undefined;
   await expect(page.locator('.connection')).toHaveText(/Reconnecting|Offline/);
