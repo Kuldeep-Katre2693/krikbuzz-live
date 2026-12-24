@@ -1,0 +1,118 @@
+{
+  "connected": 50,
+  "observedLiveBalls": 20,
+  "expectedDeliveries": 1000,
+  "actualDeliveries": 1000,
+  "missing": 0,
+  "duplicates": 0,
+  "outOfOrder": 0,
+  "expectedLive": 970,
+  "actualLive": 970,
+  "missingLive": 0,
+  "liveLatencySamples": 970,
+  "latencyReference": "server post-commit publication to client receipt",
+  "clockSynchronization": {
+    "clockId": "50818031-e544-4d8c-b571-6b4c6aa519de",
+    "offsetServerMinusClientMs": -11.943603515625,
+    "roundTripMs": 2.05615234375,
+    "uncertaintyMs": 1.01953125,
+    "validSamplesByRound": [
+      4,
+      4,
+      4
+    ],
+    "invalidSyncSamples": 0
+  },
+  "deliveryMs": {
+    "min": 0.38,
+    "median": 2.73,
+    "p95": 7.14,
+    "p99": 9.62,
+    "max": 11.01
+  },
+  "deliveryBoundsMs": {
+    "lower": {
+      "min": -0.64,
+      "median": 1.71,
+      "p95": 6.12,
+      "p99": 8.6,
+      "max": 9.99
+    },
+    "upper": {
+      "min": 1.4,
+      "median": 3.75,
+      "p95": 8.16,
+      "p99": 10.64,
+      "max": 12.03
+    }
+  },
+  "negativeEstimatesWithinUncertainty": 0,
+  "missingTiming": 0,
+  "invalidTiming": 0,
+  "latencyThresholdMs": 1000,
+  "latencyVerdict": "passed",
+  "estimatedOverThreshold": [],
+  "confirmedOverThreshold": 0,
+  "fanoutSpreadMs": {
+    "min": 3.16,
+    "median": 4.17,
+    "p95": 8.65,
+    "p99": 10.5,
+    "max": 10.5
+  },
+  "reconnectReplayMs": {
+    "min": 27.53,
+    "median": 30.19,
+    "p95": 36.57,
+    "p99": 36.57,
+    "max": 36.57
+  },
+  "replayExpected": 30,
+  "replayReceived": 30,
+  "reconnectSuccessful": 10,
+  "reconnectAttempted": 10,
+  "reconnectSuccessRate": 1,
+  "cadence": {
+    "verdict": "passed",
+    "expectedIntervals": 19,
+    "transactionStartMs": {
+      "samples": 19,
+      "min": 1999,
+      "median": 2001,
+      "p95": 2152,
+      "p99": 2152,
+      "max": 2152
+    },
+    "commitAcknowledgmentMs": {
+      "samples": 19,
+      "min": 1995.34,
+      "median": 2002.1,
+      "p95": 2151.82,
+      "p99": 2151.82,
+      "max": 2151.82
+    },
+    "publicationMs": {
+      "samples": 19,
+      "min": 1995.35,
+      "median": 2002.1,
+      "p95": 2151.82,
+      "p99": 2151.82,
+      "max": 2151.82
+    },
+    "maxCommitUpperMs": 2151.82,
+    "maxPublicationUpperMs": 2151.82,
+    "intervalsOver3000Ms": [],
+    "intervalsPossiblyOver3000Ms": []
+  },
+  "slowestDelivery": {
+    "seq": 19,
+    "intervalMs": 2151.819091796875
+  },
+  "schedulerDelayMs": {
+    "min": null,
+    "median": null,
+    "p95": null,
+    "p99": null,
+    "max": null
+  }
+}

@@ -1,0 +1,358 @@
+{
+  "intervalMs": 2000,
+  "fromSeq": 2,
+  "throughSeq": 233,
+  "deliveries": 232,
+  "inningsTransitions": 2,
+  "cycleRollovers": 1,
+  "wickets": 12,
+  "acceptedPredictions": 4,
+  "rejectedDuplicates": 4,
+  "settlements": [
+    {
+      "status": "SETTLED",
+      "count": 4
+    }
+  ],
+  "ai": [
+    {
+      "status": "PENDING",
+      "summary": false,
+      "count": 1
+    },
+    {
+      "status": "COMPLETED",
+      "summary": false,
+      "count": 232
+    },
+    {
+      "status": "COMPLETED",
+      "summary": true,
+      "count": 2
+    }
+  ],
+  "encryptedPushes": 12,
+  "workerWarnings": 0,
+  "overall": {
+    "transactionStartMs": {
+      "samples": 231,
+      "min": 1996,
+      "median": 2007,
+      "p95": 2155,
+      "p99": 2161,
+      "max": 2162,
+      "over3000": 0
+    },
+    "commitMs": {
+      "samples": 231,
+      "min": 1994.1,
+      "median": 2005.97,
+      "p95": 2154.87,
+      "p99": 2161.34,
+      "max": 2163.99,
+      "over3000": 0
+    },
+    "publicationMs": {
+      "samples": 231,
+      "min": 1994.1,
+      "median": 2005.97,
+      "p95": 2154.87,
+      "p99": 2161.34,
+      "max": 2163.99,
+      "over3000": 0
+    },
+    "commitToPublicationMs": {
+      "samples": 231,
+      "min": 0,
+      "median": 0.01,
+      "p95": 0.03,
+      "p99": 0.04,
+      "max": 0.06,
+      "over3000": 0
+    }
+  },
+  "byPath": {
+    "wicket": {
+      "transactionStartMs": {
+        "samples": 12,
+        "min": 1999,
+        "median": 2008,
+        "p95": 2156,
+        "p99": 2156,
+        "max": 2156,
+        "over3000": 0
+      },
+      "commitMs": {
+        "samples": 12,
+        "min": 2000.6,
+        "median": 2013.72,
+        "p95": 2157.86,
+        "p99": 2157.86,
+        "max": 2157.86,
+        "over3000": 0
+      },
+      "publicationMs": {
+        "samples": 12,
+        "min": 2000.6,
+        "median": 2013.73,
+        "p95": 2157.86,
+        "p99": 2157.86,
+        "max": 2157.86,
+        "over3000": 0
+      },
+      "commitToPublicationMs": {
+        "samples": 12,
+        "min": 0.01,
+        "median": 0.01,
+        "p95": 0.04,
+        "p99": 0.04,
+        "max": 0.04,
+        "over3000": 0
+      }
+    },
+    "overEnd": {
+      "transactionStartMs": {
+        "samples": 36,
+        "min": 1999,
+        "median": 2008,
+        "p95": 2156,
+        "p99": 2159,
+        "max": 2159,
+        "over3000": 0
+      },
+      "commitMs": {
+        "samples": 36,
+        "min": 1996.77,
+        "median": 2009,
+        "p95": 2157.21,
+        "p99": 2161.34,
+        "max": 2161.34,
+        "over3000": 0
+      },
+      "publicationMs": {
+        "samples": 36,
+        "min": 1996.77,
+        "median": 2009,
+        "p95": 2157.24,
+        "p99": 2161.34,
+        "max": 2161.34,
+        "over3000": 0
+      },
+      "commitToPublicationMs": {
+        "samples": 36,
+        "min": 0.01,
+        "median": 0.01,
+        "p95": 0.03,
+        "p99": 0.04,
+        "max": 0.04,
+        "over3000": 0
+      }
+    },
+    "inningsEnd": {
+      "transactionStartMs": {
+        "samples": 2,
+        "min": 2002,
+        "median": 2002,
+        "p95": 2159,
+        "p99": 2159,
+        "max": 2159,
+        "over3000": 0
+      },
+      "commitMs": {
+        "samples": 2,
+        "min": 2005.03,
+        "median": 2005.03,
+        "p95": 2161.34,
+        "p99": 2161.34,
+        "max": 2161.34,
+        "over3000": 0
+      },
+      "publicationMs": {
+        "samples": 2,
+        "min": 2005.03,
+        "median": 2005.03,
+        "p95": 2161.34,
+        "p99": 2161.34,
+        "max": 2161.34,
+        "over3000": 0
+      },
+      "commitToPublicationMs": {
+        "samples": 2,
+        "min": 0.01,
+        "median": 0.01,
+        "p95": 0.01,
+        "p99": 0.01,
+        "max": 0.01,
+        "over3000": 0
+      }
+    },
+    "newInnings": {
+      "transactionStartMs": {
+        "samples": 2,
+        "min": 2001,
+        "median": 2001,
+        "p95": 2002,
+        "p99": 2002,
+        "max": 2002,
+        "over3000": 0
+      },
+      "commitMs": {
+        "samples": 2,
+        "min": 1997.6,
+        "median": 1997.6,
+        "p95": 1999.02,
+        "p99": 1999.02,
+        "max": 1999.02,
+        "over3000": 0
+      },
+      "publicationMs": {
+        "samples": 2,
+        "min": 1997.59,
+        "median": 1997.59,
+        "p95": 1999.02,
+        "p99": 1999.02,
+        "max": 1999.02,
+        "over3000": 0
+      },
+      "commitToPublicationMs": {
+        "samples": 2,
+        "min": 0.01,
+        "median": 0.01,
+        "p95": 0.01,
+        "p99": 0.01,
+        "max": 0.01,
+        "over3000": 0
+      }
+    },
+    "cycleEnd": {
+      "transactionStartMs": {
+        "samples": 1,
+        "min": 2002,
+        "median": 2002,
+        "p95": 2002,
+        "p99": 2002,
+        "max": 2002,
+        "over3000": 0
+      },
+      "commitMs": {
+        "samples": 1,
+        "min": 2005.03,
+        "median": 2005.03,
+        "p95": 2005.03,
+        "p99": 2005.03,
+        "max": 2005.03,
+        "over3000": 0
+      },
+      "publicationMs": {
+        "samples": 1,
+        "min": 2005.03,
+        "median": 2005.03,
+        "p95": 2005.03,
+        "p99": 2005.03,
+        "max": 2005.03,
+        "over3000": 0
+      },
+      "commitToPublicationMs": {
+        "samples": 1,
+        "min": 0.01,
+        "median": 0.01,
+        "p95": 0.01,
+        "p99": 0.01,
+        "max": 0.01,
+        "over3000": 0
+      }
+    },
+    "newCycle": {
+      "transactionStartMs": {
+        "samples": 1,
+        "min": 2002,
+        "median": 2002,
+        "p95": 2002,
+        "p99": 2002,
+        "max": 2002,
+        "over3000": 0
+      },
+      "commitMs": {
+        "samples": 1,
+        "min": 1999.02,
+        "median": 1999.02,
+        "p95": 1999.02,
+        "p99": 1999.02,
+        "max": 1999.02,
+        "over3000": 0
+      },
+      "publicationMs": {
+        "samples": 1,
+        "min": 1999.02,
+        "median": 1999.02,
+        "p95": 1999.02,
+        "p99": 1999.02,
+        "max": 1999.02,
+        "over3000": 0
+      },
+      "commitToPublicationMs": {
+        "samples": 1,
+        "min": 0.01,
+        "median": 0.01,
+        "p95": 0.01,
+        "p99": 0.01,
+        "max": 0.01,
+        "over3000": 0
+      }
+    },
+    "ordinary": {
+      "transactionStartMs": {
+        "samples": 183,
+        "min": 1996,
+        "median": 2006,
+        "p95": 2154,
+        "p99": 2162,
+        "max": 2162,
+        "over3000": 0
+      },
+      "commitMs": {
+        "samples": 183,
+        "min": 1994.1,
+        "median": 2005.71,
+        "p95": 2153.97,
+        "p99": 2161.84,
+        "max": 2163.99,
+        "over3000": 0
+      },
+      "publicationMs": {
+        "samples": 183,
+        "min": 1994.1,
+        "median": 2005.71,
+        "p95": 2153.96,
+        "p99": 2161.84,
+        "max": 2163.99,
+        "over3000": 0
+      },
+      "commitToPublicationMs": {
+        "samples": 183,
+        "min": 0,
+        "median": 0.01,
+        "p95": 0.03,
+        "p99": 0.05,
+        "max": 0.06,
+        "over3000": 0
+      }
+    }
+  },
+  "commitIntervalsAbove3000": [],
+  "supervisedMetrics": [
+    {
+      "balls": 148,
+      "maxCommitIntervalMs": 2161.8427734375,
+      "maxTransactionMs": 205.9946,
+      "maxTransactionStartMs": 152.99099999999999,
+      "maxAllocationMs": 21.09180000000015,
+      "maxPublicationMs": 4.766100000000733,
+      "maxSchedulerDelayMs": 98.88389999999981
+    }
+  ],
+  "sampledPgWaitOccurrences": {
+    "Client/ClientRead": 175
+  },
+  "benchmarkExit": 0
+}

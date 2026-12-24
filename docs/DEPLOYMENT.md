@@ -69,7 +69,7 @@ Wicket Web Push uses the optional `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `
 | `DATABASE_POOL_MAX` | Optional, Blueprint sets `6` | Main PostgreSQL pool size, allowed range 2–20. The simulator keeps a separate pool of one. |
 | `TRUST_PROXY_HOPS` | Blueprint sets `1` | Trusts the nearest Render ingress hop for client IP. Leave at `0` for direct local runs. Recheck this setting if the route to the app changes. |
 | `SIMULATOR_ENABLED` | Optional | Default `true`. Set `false` to pause automatic simulation. |
-| `SIMULATOR_INTERVAL_MS` | Optional | Default `2300`. |
+| `SIMULATOR_INTERVAL_MS` | Optional, Render Environment | Default `2300`. See the [2,000 ms cadence verification and manual rollout](benchmarks/phase-11c1-cadence.md). |
 | `AI_WORKER_ENABLED` | Optional | Default `true`. Controls background commentary and summaries. |
 | `AI_MODEL` | Optional | Default `openai/gpt-oss-20b` for Ask, commentary and summaries. |
 | `AI_MODERATION_MODEL` | Optional | Defaults to `AI_MODEL` or the built-in model. |
